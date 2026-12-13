@@ -1,0 +1,25 @@
+{
+    "common": {
+        "name": "luascript",
+        "version": "0.0.1",
+        "title": "Lua scripts (spike)",
+        "titleLang": { "en": "Lua scripts (spike)" },
+        "desc": { "en": "Spike: sandboxed Lua script engine with per-script CPU and memory limits" },
+        "authors": ["Alan Paris"],
+        "license": "MIT",
+        "platform": "Javascript/Node.js",
+        "main": "main.js",
+        "mode": "daemon",
+        "type": "logic",
+        "compact": false,
+        "enabled": true,
+        "adminUI": { "config": "none" },
+        "connectionType": "none",
+        "dataSource": "none",
+        "dependencies": [{ "js-controller": ">=6.0.11" }],
+        "tier": 3
+    },
+    "native": {},
+    "objects": [],
+    "instanceObjects": []
+}

@@ -1,0 +1,6 @@
+node_modules/
+*.tgz
+CLAUDE.md
+**/CLAUDE.md
+.DS_Store
+docs/issue-*.md

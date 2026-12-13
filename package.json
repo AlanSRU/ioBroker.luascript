@@ -1,0 +1,28 @@
+{
+  "name": "iobroker.luascript",
+  "version": "0.0.1",
+  "description": "Spike: sandboxed Lua script engine for ioBroker (wasmoon)",
+  "type": "commonjs",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  },
+  "dependencies": {
+    "@iobroker/adapter-core": "3.4.3",
+    "wasmoon": "1.16.0"
+  },
+  "main": "main.js",
+  "files": [
+    "main.js",
+    "lib/",
+    "io-package.json"
+  ],
+  "keywords": [
+    "ioBroker",
+    "lua",
+    "script"
+  ],
+  "license": "MIT"
+}
