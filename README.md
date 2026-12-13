@@ -4,7 +4,7 @@ A proof of concept: an ioBroker script engine for **Lua**, in which every script
 sandboxed Lua 5.4 state with its own **CPU budget** and **memory cap**.
 
 > **Status: spike.** It answers whether such an engine is feasible. It is not an adapter to install on a
-> real system: there is no editor, no configuration, no `get_state` and no `schedule` yet.
+> real system: there is no editor yet, and scripts are created as objects by hand.
 
 ## Why Lua
 
@@ -12,12 +12,13 @@ The `javascript` adapter (Node `vm`) and the `python` adapter (asyncio) run ever
 process and one event loop. A script with an endless loop stalls all of them. A Lua state from
 [wasmoon](https://github.com/ceifa/wasmoon) (Lua compiled to WebAssembly) can be given hard limits:
 
-- **CPU:** an instruction-count hook stops a handler that runs longer than its budget (200 ms here).
-- **Memory:** each state has its own allocation limit (8 MB here).
+- **CPU:** an instruction-count hook stops a handler that runs longer than its budget (200 ms by default).
+- **Memory:** each state has its own allocation limit (8 MB by default).
 - **Sandbox:** no `io`, `os.execute`, `require`, `debug`, no precompiled bytecode, and events
   arrive as plain Lua tables with no path back into JavaScript.
 
-A script that exceeds a limit is stopped, and the other scripts carry on.
+A script that exceeds a limit is stopped, and the other scripts carry on. Both limits are set in the
+instance settings (CPU 10–10000 ms, memory 1–256 MB).
 
 ## What a script looks like
 
@@ -27,11 +28,21 @@ on("0_userdata.0.in", function(e)
     set_state("0_userdata.0.out", e.state.val * 2, true)
 end)
 
+schedule("0 7 * * *", function()
+    local s = get_state("0_userdata.0.in")
+    log.info("in at 07:00 was " .. tostring(s and s.val))
+end)
+
 on_stop(function() log.info("bye") end)
 ```
 
-The API so far: `on(pattern, fn)` (`*` is the only wildcard), `set_state(id, val, ack)`,
-`log.info/warn/error/debug`, `on_stop(fn)`.
+The API so far:
+
+- `on(pattern, fn)`: `*` is the only wildcard; `fn` gets `{id, state, old_state}`
+- `schedule(cron, fn)`: 5 fields, or 6 with seconds first ([croner](https://github.com/hexagon/croner))
+- `get_state(id)`: returns `{val, ack, ts, ...}` or `nil`; reads the database, so it waits
+- `set_state(id, val, ack)`
+- `log.info/warn/error/debug`, `on_stop(fn)`
 
 Scripts are ordinary script objects, routed by `common.engine` the same way `javascript` and
 `python` scripts are:
@@ -49,10 +60,17 @@ Scripts are ordinary script objects, routed by `common.engine` the same way `jav
 }
 ```
 
+## Script status
+
+Each script gets a boolean state `luascript.0.scriptProblem.<name>`. It is `true` while the script
+is stopped because it failed to start, threw at the top level or exceeded a limit, and `false` once it
+runs again. The script object itself stays enabled.
+
 ## Results
 
 Tests (`npm test`, Node 22+) cover a normal handler, a runaway handler, a runaway top-level body,
-a memory hog, an ordinary error, the sandbox, and editing a running script.
+a memory hog, an ordinary error, the sandbox, editing a running script, `get_state` (also when the
+read is slower than the CPU budget), `schedule` and a bad cron expression.
 
 The same scenarios were run on js-controller 8.0.0 (Debian 12, Node 24), with `javascript` and
 `python` instances on the same host:
@@ -63,6 +81,9 @@ The same scenarios were run on js-controller 8.0.0 (Debian 12, Node 24), with `j
 | unbounded memory growth | stopped at the 8 MB cap after 110 ms |
 | a well-behaved script next to both | handled every event, including those straight after each kill |
 | disabling a script | its `on_stop` ran |
+| `get_state` and `schedule` | read back and fired as expected (`*/10 * * * * *`) |
+| `scriptProblem` | `true` for the runaway and the bad cron, back to `false` once fixed |
+| CPU setting of 999999 ms | clamped to 10000 ms |
 | memory | about 20 KiB of Lua heap per idle script; the adapter process about 106 MB RSS |
 
 ## Things learned about wasmoon
@@ -73,7 +94,13 @@ The same scenarios were run on js-controller 8.0.0 (Debian 12, Node 24), with `j
   removed before an event is handed over.
 - `functionTimeout` only covers calls from JavaScript into Lua. The top-level body of a script
   needs a timeout on the global thread.
-- A Lua callback cannot wait for a JavaScript promise, so a synchronous `get_state` needs a state cache.
+- A Lua callback cannot wait for a JavaScript promise directly. With `injectObjects: true` a
+  promise can be awaited, but only inside a coroutine. Every handler therefore runs in its own
+  coroutine, driven by a resume loop: each run between two waits gets the full CPU budget, and time
+  spent waiting for the database is not counted. A wall-clock limit (60 s) still catches a script
+  that waits forever.
+- `thread.run` applies one wall-clock timeout to the whole run, waits included, so it can't be used
+  for this.
 
 ## Layout
 

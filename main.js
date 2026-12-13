@@ -1,13 +1,18 @@
 'use strict';
 /**
  * Spike adapter: runs script.lua.* objects (engineType "Lua/lua") in sandboxed Lua states.
- * No editor, no config: limits are fixed in LIMITS below.
+ * Limits come from the instance settings (clamped here, not only in the UI).
  */
 const utils = require('@iobroker/adapter-core');
 const { LuaHost } = require('./lib/luaHost');
 
-const LIMITS = { cpuMs: 200, memoryBytes: 8 * 1024 * 1024 };
 const PREFIX = 'script.lua.';
+
+/** A number from the settings, kept within [min, max]; the default when it isn't a number */
+function clamp(value, min, max, def) {
+    const n = Number(value);
+    return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : def;
+}
 
 class LuaScript extends utils.Adapter {
     constructor(options = {}) {
@@ -22,14 +27,23 @@ class LuaScript extends utils.Adapter {
     }
 
     async onReady() {
+        const limits = {
+            cpuMs: clamp(this.config.cpuMs, 10, 10_000, 200),
+            memoryBytes: clamp(this.config.memoryMB, 1, 256, 8) * 1024 * 1024,
+        };
+        this.log.info(`limits per script: ${limits.cpuMs} ms CPU per run, ${limits.memoryBytes / 1024 / 1024} MB memory`);
         this.host = new LuaHost(
             {
                 setState: (id, val, ack) => {
                     this.setForeignStateAsync(id, val, ack).catch((e) => this.log.warn(`set_state ${id}: ${e.message}`));
                 },
+                getState: (id) => this.getForeignStateAsync(id),
                 log: (level, msg) => this.log[level](msg),
+                problem: (id, reason) => {
+                    this.setProblem(id, reason).catch((e) => this.log.warn(`scriptProblem ${id}: ${e.message}`));
+                },
             },
-            LIMITS,
+            limits,
         );
         await this.subscribeForeignObjectsAsync(`${PREFIX}*`);
         const view = await this.getObjectViewAsync('system', 'script', { startkey: PREFIX, endkey: `${PREFIX}香` });
@@ -45,17 +59,45 @@ class LuaScript extends utils.Adapter {
         return (
             obj?.type === 'script' &&
             obj.common?.engineType === 'Lua/lua' &&
-            obj.common?.engine === `system.adapter.${this.namespace}` &&
-            obj.common?.enabled === true
+            obj.common?.engine === `system.adapter.${this.namespace}`
         );
     }
 
     async apply(id, obj) {
-        if (this.isMine(obj)) {
+        if (this.isMine(obj) && obj.common.enabled === true) {
             await this.host.load(id, obj.common.source || '');
         } else {
-            this.host.unload(id);
+            await this.host.unload(id);
+            if (!this.isMine(obj)) {
+                // deleted, or handed to another engine: its problem state goes too
+                await this.delObjectAsync(this.problemId(id)).catch(() => {});
+            } else {
+                await this.setProblem(id, null);
+            }
         }
+    }
+
+    /** `scriptProblem.<id below script.lua.>`, as the javascript adapter names it */
+    problemId(scriptId) {
+        return `scriptProblem.${scriptId.substring(PREFIX.length)}`;
+    }
+
+    async setProblem(scriptId, reason) {
+        const id = this.problemId(scriptId);
+        await this.setObjectNotExistsAsync(id, {
+            type: 'state',
+            common: {
+                name: `${scriptId.substring(PREFIX.length)}: stopped by a problem`,
+                desc: 'true when the script could not start or was stopped for exceeding a limit',
+                type: 'boolean',
+                role: 'indicator.error',
+                read: true,
+                write: false,
+                def: false,
+            },
+            native: {},
+        });
+        await this.setState(id, !!reason, true);
     }
 
     async onObjectChange(id, obj) {
@@ -89,20 +131,24 @@ class LuaScript extends utils.Adapter {
         }
         const old = this.lastStates.get(id);
         this.lastStates.set(id, state);
-        const before = new Set(this.host.running());
-        this.host.dispatch(id, state, old);
-        // a script killed for exceeding its limits drops its triggers
-        if (this.host.running().length !== before.size) {
-            this.syncSubscriptions().catch((e) => this.log.warn(`resubscribe: ${e.message}`));
-        }
+        const before = this.host.running().length;
+        this.host
+            .dispatch(id, state, old)
+            .then(() => {
+                // a script stopped for exceeding its limits drops its triggers
+                if (this.host && this.host.running().length !== before) {
+                    return this.syncSubscriptions();
+                }
+            })
+            .catch((e) => this.log.warn(`dispatch ${id}: ${e.message}`));
     }
 
     onUnload(callback) {
-        try {
-            this.host?.stopAll();
-        } finally {
-            callback();
-        }
+        const host = this.host;
+        this.host = null;
+        Promise.resolve(host?.stopAll())
+            .catch(() => {})
+            .finally(() => callback());
     }
 }
 

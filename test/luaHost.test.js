@@ -3,17 +3,25 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { LuaHost } = require('../lib/luaHost');
 
-function makeHost(limits) {
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function makeHost(limits, { states = {}, getDelayMs = 0 } = {}) {
     const writes = [];
     const logs = [];
+    const problems = [];
     const host = new LuaHost(
         {
             setState: (id, val, ack) => writes.push({ id, val, ack }),
+            getState: async (id) => {
+                await sleep(getDelayMs);
+                return states[id] ?? null;
+            },
             log: (level, msg) => logs.push(`${level} ${msg}`),
+            problem: (id, reason) => problems.push({ id, reason }),
         },
         limits,
     );
-    return { host, writes, logs };
+    return { host, writes, logs, problems };
 }
 
 const DOUBLE = `
@@ -24,33 +32,35 @@ on_stop(function() log.info("double bye") end)
 test('handler runs and writes', async () => {
     const { host, writes } = makeHost();
     assert.equal(await host.load('s.double', DOUBLE), true);
-    host.dispatch('t.0.in', { val: 21, ack: false }, null);
+    await host.dispatch('t.0.in', { val: 21, ack: false }, null);
     assert.deepEqual(writes, [{ id: 't.0.out', val: 42, ack: true }]);
-    host.stopAll();
+    await host.stopAll();
 });
 
 test('runaway handler is stopped and does not affect another script', async () => {
-    const { host, writes, logs } = makeHost({ cpuMs: 100 });
+    const { host, writes, logs, problems } = makeHost({ cpuMs: 100 });
     await host.load('s.double', DOUBLE);
     await host.load('s.spin', `on("t.0.in", function(e) while true do end end)`);
     const t0 = Date.now();
-    host.dispatch('t.0.in', { val: 1 }, null);
+    await host.dispatch('t.0.in', { val: 1 }, null);
     const took = Date.now() - t0;
     assert.ok(took < 1000, `dispatch blocked ${took} ms`);
     assert.deepEqual(host.running(), ['s.double']);
     assert.ok(logs.some((l) => l.includes('s.spin') && l.includes('exceeded its limits')), logs.join('\n'));
+    assert.ok(problems.some((p) => p.id === 's.spin' && /limit exceeded/.test(p.reason)));
     // the survivor still handles the next event
-    host.dispatch('t.0.in', { val: 5 }, null);
+    await host.dispatch('t.0.in', { val: 5 }, null);
     assert.deepEqual(writes.map((w) => w.val), [2, 10]);
-    host.stopAll();
+    await host.stopAll();
 });
 
-test('runaway top-level body is refused at load', async () => {
-    const { host, logs } = makeHost({ cpuMs: 100 });
+test('runaway top-level body is refused at load and reported', async () => {
+    const { host, logs, problems } = makeHost({ cpuMs: 100 });
     const t0 = Date.now();
     assert.equal(await host.load('s.spin', 'while true do end'), false);
     assert.ok(Date.now() - t0 < 1000);
     assert.ok(logs.some((l) => l.includes('could not be started')), logs.join('\n'));
+    assert.ok(problems.some((p) => p.id === 's.spin' && p.reason));
 });
 
 test('memory hog is capped and stopped, other script unaffected', async () => {
@@ -60,25 +70,26 @@ test('memory hog is capped and stopped, other script unaffected', async () => {
         local t = {}
         on("t.0.in", function(e) for i = 1, 1e8 do t[i] = string.rep("x", 1000) .. i end end)
     `);
-    host.dispatch('t.0.in', { val: 3 }, null);
+    await host.dispatch('t.0.in', { val: 3 }, null);
     assert.deepEqual(host.running(), ['s.double']);
     assert.ok(logs.some((l) => l.includes('s.hog') && /not enough memory/.test(l)), logs.join('\n'));
-    host.dispatch('t.0.in', { val: 4 }, null);
+    await host.dispatch('t.0.in', { val: 4 }, null);
     assert.deepEqual(writes.map((w) => w.val), [6, 8]);
-    host.stopAll();
+    await host.stopAll();
 });
 
-test('ordinary error is logged, script keeps running', async () => {
-    const { host, logs } = makeHost();
+test('ordinary error is logged, script keeps running, no problem reported', async () => {
+    const { host, logs, problems } = makeHost();
     await host.load('s.err', `on("t.0.in", function(e) error("boom") end)`);
-    host.dispatch('t.0.in', { val: 1 }, null);
-    host.dispatch('t.0.in', { val: 2 }, null);
+    await host.dispatch('t.0.in', { val: 1 }, null);
+    await host.dispatch('t.0.in', { val: 2 }, null);
     assert.deepEqual(host.running(), ['s.err']);
     assert.equal(logs.filter((l) => l.includes('raised')).length, 2);
-    host.stopAll();
+    assert.deepEqual(problems, [{ id: 's.err', reason: null }]); // only the "started fine" clear
+    await host.stopAll();
 });
 
-test('sandbox: no io/os.execute/require, no path from event back into JS', async () => {
+test('sandbox: no io/os.execute/require, no path from event or promise back into JS', async () => {
     const { host, writes } = makeHost();
     await host.load('s.probe', `
         on("t.0.in", function(e)
@@ -91,9 +102,10 @@ test('sandbox: no io/os.execute/require, no path from event back into JS', async
             local f, err = load("\\27Lua", "x", "b")
             set_state("r.bytecode", f == nil and string.dump == nil, true)
             set_state("r.loadtext", load("return 7")() == 7, true)
+            set_state("r.hostfns", __host_get == nil and __host_on == nil, true)
         end)
     `);
-    host.dispatch('t.0.in', { val: 1 }, null);
+    await host.dispatch('t.0.in', { val: 1 }, null);
     const r = Object.fromEntries(writes.map((w) => [w.id, w.val]));
     assert.equal(r['r.io'], true);
     assert.equal(r['r.exec'], true);
@@ -104,17 +116,83 @@ test('sandbox: no io/os.execute/require, no path from event back into JS', async
     assert.equal(r['r.setlog'], false);
     assert.equal(r['r.bytecode'], true);
     assert.equal(r['r.loadtext'], true);
-    host.stopAll();
+    assert.equal(r['r.hostfns'], true);
+    await host.stopAll();
 });
 
 test('edit replaces handlers and runs on_stop of the old version', async () => {
     const { host, writes, logs } = makeHost();
     await host.load('s.double', DOUBLE);
     await host.load('s.double', `on("t.0.in", function(e) set_state("t.0.out", e.state.val * 3, true) end)`);
-    host.dispatch('t.0.in', { val: 2 }, null);
+    await host.dispatch('t.0.in', { val: 2 }, null);
     assert.deepEqual(writes.map((w) => w.val), [6]);
     assert.ok(logs.some((l) => l.includes('double bye')));
-    host.stopAll();
+    await host.stopAll();
+});
+
+test('get_state from a handler and from the script body', async () => {
+    const { host, writes } = makeHost({}, { states: { 'x.0.level': { val: 7, ack: true, q: 0, lc: null } } });
+    await host.load('s.read', `
+        local at_start = get_state("x.0.level")
+        set_state("r.start", at_start.val, true)
+        on("t.0.in", function(e)
+            local s = get_state("x.0.level")
+            local missing = get_state("x.0.nothing")
+            set_state("r.sum", s.val + e.state.val, true)
+            set_state("r.missing", missing == nil, true)
+            set_state("r.lc", s.lc == nil, true)
+        end)
+    `);
+    await host.dispatch('t.0.in', { val: 3 }, null);
+    const r = Object.fromEntries(writes.map((w) => [w.id, w.val]));
+    assert.equal(r['r.start'], 7);
+    assert.equal(r['r.sum'], 10);
+    assert.equal(r['r.missing'], true);
+    assert.equal(r['r.lc'], true); // null fields arrive as nil
+    await host.stopAll();
+});
+
+test('waiting for get_state does not count against the CPU budget', async () => {
+    const { host, writes } = makeHost({ cpuMs: 100 }, { states: { 'x.0.a': { val: 1 } }, getDelayMs: 300 });
+    await host.load('s.slow', `
+        on("t.0.in", function(e)
+            local a = get_state("x.0.a")
+            set_state("r.after", a.val, true)
+        end)
+    `);
+    await host.dispatch('t.0.in', { val: 1 }, null);
+    assert.deepEqual(host.running(), ['s.slow']);
+    assert.deepEqual(writes, [{ id: 'r.after', val: 1, ack: true }]);
+    await host.stopAll();
+});
+
+test('runaway loop after a get_state is still stopped', async () => {
+    const { host } = makeHost({ cpuMs: 100 }, { states: { 'x.0.a': { val: 1 } } });
+    await host.load('s.spin2', `on("t.0.in", function(e) get_state("x.0.a") while true do end end)`);
+    const t0 = Date.now();
+    await host.dispatch('t.0.in', { val: 1 }, null);
+    assert.ok(Date.now() - t0 < 1000);
+    assert.deepEqual(host.running(), []);
+});
+
+test('schedule fires, and stops with the script', async () => {
+    const { host, writes } = makeHost();
+    await host.load('s.tick', `
+        local n = 0
+        schedule("* * * * * *", function() n = n + 1; set_state("r.tick", n, true) end)
+    `);
+    await sleep(2300);
+    const fired = writes.length;
+    assert.ok(fired >= 2 && fired <= 3, `fired ${fired} times in 2.3 s`);
+    await host.stopAll();
+    await sleep(1200);
+    assert.equal(writes.length, fired, 'schedule kept firing after stop');
+});
+
+test('bad cron expression refuses the script', async () => {
+    const { host, logs } = makeHost();
+    assert.equal(await host.load('s.badcron', `schedule("every tuesday", function() end)`), false);
+    assert.ok(logs.some((l) => l.includes('could not be started') && /CronPattern/.test(l)), logs.join('\n'));
 });
 
 test('memory per idle script', async () => {
@@ -126,5 +204,5 @@ test('memory per idle script', async () => {
     const perScriptLua = host.scripts.get('s.m0').memoryUsed();
     const rssPer = (process.memoryUsage().rss - before) / 20;
     console.log(`lua heap per script: ${(perScriptLua / 1024).toFixed(0)} KiB, rss per script: ${(rssPer / 1024).toFixed(0)} KiB`);
-    host.stopAll();
+    await host.stopAll();
 });
