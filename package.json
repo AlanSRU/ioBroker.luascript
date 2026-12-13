@@ -1,13 +1,15 @@
 {
   "name": "iobroker.luascript",
-  "version": "0.0.2",
+  "version": "0.0.3",
   "description": "Spike: sandboxed Lua script engine for ioBroker (wasmoon)",
   "type": "commonjs",
   "engines": {
     "node": ">=22"
   },
   "scripts": {
-    "test": "node --test test/*.test.js"
+    "test": "node --test test/*.test.js",
+    "build": "npm --prefix src-admin ci && npm --prefix src-admin run build",
+    "build:admin": "npm --prefix src-admin run build"
   },
   "dependencies": {
     "@iobroker/adapter-core": "3.4.3",

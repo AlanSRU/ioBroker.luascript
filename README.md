@@ -102,12 +102,27 @@ The same scenarios were run on js-controller 8.0.0 (Debian 12, Node 24), with `j
 - `thread.run` applies one wall-clock timeout to the whole run, waits included, so it can't be used
   for this.
 
+## Editor tab
+
+A "Lua scripts" tab in admin: script tree with folders, Monaco editor with Lua highlighting and
+completions for the script API, a syntax check while you type, a state picker, a cron editor, a log
+pane per script, and start/stop/restart. The tab talks to the adapter with three messagebox
+commands: `listScripts`, `reloadScript` and `checkScript`.
+
+The tab is a fork of the [ioBroker.python](https://github.com/ioBroker/ioBroker.python) editor
+tab (MIT, © 2026 Denis Haev, forked at `6ba4a0f`). Everything Lua-specific is in
+`src-admin/src/engine.ts` and `src-admin/src/lua-language.ts`; the rest stays close to upstream.
+
+Build it with `npm run build` (installs and builds `src-admin`, output in `admin/`).
+
 ## Layout
 
 - `lib/luaHost.js`: the engine, with no ioBroker dependency
 - `main.js`: a thin ioBroker adapter around it
+- `src-admin/`: the editor tab source
 - `test/`: `node --test`
 
 ## License
 
-MIT
+MIT. The editor tab in `src-admin/` is derived from ioBroker.python and keeps its MIT licence
+(`src-admin/LICENSE`).

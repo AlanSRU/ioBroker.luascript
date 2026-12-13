@@ -23,6 +23,7 @@ class LuaScript extends utils.Adapter {
         this.on('ready', this.onReady.bind(this));
         this.on('stateChange', this.onStateChange.bind(this));
         this.on('objectChange', this.onObjectChange.bind(this));
+        this.on('message', this.onMessage.bind(this));
         this.on('unload', this.onUnload.bind(this));
     }
 
@@ -106,6 +107,48 @@ class LuaScript extends utils.Adapter {
         }
         await this.apply(id, obj);
         await this.syncSubscriptions();
+    }
+
+    /** Commands from the editor tab (same names as the python adapter's tab uses) */
+    async onMessage(obj) {
+        if (!obj?.command) {
+            return;
+        }
+        const reply = (result) => obj.callback && this.sendTo(obj.from, obj.command, result, obj.callback);
+        try {
+            if (!this.host) {
+                throw new Error('not ready');
+            }
+            switch (obj.command) {
+                case 'listScripts':
+                    return reply(this.host.running());
+                case 'reloadScript': {
+                    const id = String(obj.message?.id || '');
+                    if (!id.startsWith(PREFIX)) {
+                        throw new Error(`not a Lua script: ${id}`);
+                    }
+                    await this.apply(id, await this.getForeignObjectAsync(id));
+                    await this.syncSubscriptions();
+                    return reply({ ok: true, running: this.host.running().includes(id) });
+                }
+                case 'checkScript': {
+                    const found = await this.host.check(obj.message?.source ?? '');
+                    const problems = found.map((p) => ({
+                        message: p.message,
+                        line: p.line,
+                        column: 1,
+                        endLine: p.line,
+                        endColumn: 1000,
+                        severity: 'error',
+                    }));
+                    return reply({ problems });
+                }
+                default:
+                    return reply({ error: `unknown command: ${obj.command}` });
+            }
+        } catch (e) {
+            reply({ error: e.message });
+        }
     }
 
     /** Subscribe to exactly the patterns running scripts listen to */

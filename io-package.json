@@ -1,7 +1,7 @@
 {
     "common": {
         "name": "luascript",
-        "version": "0.0.2",
+        "version": "0.0.3",
         "title": "Lua scripts (spike)",
         "titleLang": {
             "en": "Lua scripts (spike)"
@@ -20,7 +20,8 @@
         "compact": false,
         "enabled": true,
         "adminUI": {
-            "config": "json"
+            "config": "json",
+            "tab": "html"
         },
         "connectionType": "none",
         "dataSource": "none",
@@ -31,13 +32,28 @@
         ],
         "tier": 3,
         "news": {
+            "0.0.3": {
+                "en": "Editor tab (fork of the ioBroker.python tab): tree, Monaco, syntax check, log pane"
+            },
             "0.0.2": {
                 "en": "get_state, schedule, configurable limits, scriptProblem states"
             },
             "0.0.1": {
                 "en": "Spike: sandboxed Lua scripts with CPU and memory limits"
             }
-        }
+        },
+        "adminTab": {
+            "name": {
+                "en": "Lua scripts",
+                "de": "Lua-Skripte",
+                "ru": "Скрипты Lua"
+            },
+            "singleton": true
+        },
+        "supportedMessages": {
+            "custom": true
+        },
+        "icon": "luascript.svg"
     },
     "native": {
         "cpuMs": 200,

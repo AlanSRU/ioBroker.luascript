@@ -206,3 +206,12 @@ test('memory per idle script', async () => {
     console.log(`lua heap per script: ${(perScriptLua / 1024).toFixed(0)} KiB, rss per script: ${(rssPer / 1024).toFixed(0)} KiB`);
     await host.stopAll();
 });
+
+test('check reports syntax errors with their line, without running anything', async () => {
+    const { host, writes } = makeHost();
+    assert.deepEqual(await host.check('set_state("x", 1)\n'), []);
+    assert.equal(writes.length, 0, 'check ran the script');
+    const [p] = await host.check('local a = 1\nif a then\n  x = \nend\n');
+    assert.equal(p.line, 4, JSON.stringify(p));
+    assert.match(p.message, /unexpected symbol near 'end'/);
+});

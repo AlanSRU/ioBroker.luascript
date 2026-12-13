@@ -1,0 +1,199 @@
+/**
+ * What Monaco knows about a Lua logic script beyond its colours: completions, and where the
+ * problems are.
+ *
+ * Adapted from ioBroker.python's `python-language.ts` (MIT). The Python version reads its API from
+ * the engine's `.pyi` stub; the Lua engine has no stub, so the API is listed here and must be kept
+ * in step with `lib/luaHost.js`.
+ */
+import * as monaco from './monaco';
+import { LANGUAGE_ID } from './engine';
+
+/** Owner of the markers this module sets, so it never clears anyone else's. */
+const OWNER = 'lua-engine';
+
+/** One problem, as the engine reports it. */
+export interface Problem {
+    message: string;
+    line: number;
+    column: number;
+    endLine: number;
+    endColumn: number;
+    code: string;
+    severity: string;
+}
+
+interface Entry {
+    name: string;
+    callable: boolean;
+    detail: string;
+    doc: string;
+    /** Snippet inserted for a call; plain name otherwise. */
+    snippet?: string;
+}
+
+const STATE: Entry[] = [
+    { name: 'val', callable: false, detail: 'any', doc: 'The value.' },
+    { name: 'ack', callable: false, detail: 'boolean', doc: 'Confirmed by the device or adapter that owns the state.' },
+    { name: 'ts', callable: false, detail: 'number', doc: 'Time of the last write, in ms.' },
+    { name: 'lc', callable: false, detail: 'number', doc: 'Time of the last change of value, in ms.' },
+    { name: 'from', callable: false, detail: 'string', doc: 'Who wrote it.' },
+    { name: 'q', callable: false, detail: 'number', doc: 'Quality code.' },
+];
+
+const EVENT: Entry[] = [
+    { name: 'id', callable: false, detail: 'string', doc: 'The state that changed.' },
+    { name: 'state', callable: false, detail: 'State', doc: 'The new state.' },
+    { name: 'old_state', callable: false, detail: 'State | nil', doc: 'The state before the change, or nil.' },
+];
+
+const LOG: Entry[] = ['debug', 'info', 'warn', 'error'].map(level => ({
+    name: level,
+    callable: true,
+    detail: '(message)',
+    doc: `Write a ${level} line to the ioBroker log, tagged with this script's id.`,
+}));
+
+const GLOBALS: Entry[] = [
+    {
+        name: 'on',
+        callable: true,
+        detail: '(pattern, function(event))',
+        doc: 'Call the handler when a matching state changes. `*` is the only wildcard.',
+        snippet: 'on("${1:id}", function(event)\n\t$0\nend)',
+    },
+    {
+        name: 'schedule',
+        callable: true,
+        detail: '(cron, function())',
+        doc: 'Call the handler on a cron schedule: 5 fields, or 6 with seconds first.',
+        snippet: 'schedule("${1:0 7 * * *}", function()\n\t$0\nend)',
+    },
+    {
+        name: 'get_state',
+        callable: true,
+        detail: '(id) -> State | nil',
+        doc: 'Read a state from the database. Waiting does not count against the CPU budget.',
+    },
+    {
+        name: 'set_state',
+        callable: true,
+        detail: '(id, val, ack)',
+        doc: 'Write a state. `ack` defaults to false (a command).',
+    },
+    {
+        name: 'on_stop',
+        callable: true,
+        detail: '(function())',
+        doc: 'Run the handler when the script is stopped or edited.',
+        snippet: 'on_stop(function()\n\t$0\nend)',
+    },
+    { name: 'log', callable: false, detail: 'Log', doc: 'log.info / log.warn / log.error / log.debug' },
+];
+
+function toCompletion(entry: Entry, range: monaco.IRange): monaco.languages.CompletionItem {
+    const insert = entry.snippet || (entry.callable ? `${entry.name}($0)` : entry.name);
+    return {
+        label: entry.name,
+        kind: entry.callable ? monaco.languages.CompletionItemKind.Function : monaco.languages.CompletionItemKind.Field,
+        detail: entry.detail,
+        documentation: entry.doc ? { value: entry.doc } : undefined,
+        insertText: insert,
+        insertTextRules: insert.includes('$') ? monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet : undefined,
+        range,
+    };
+}
+
+/** The name of the handler parameter in scope, read off the nearest enclosing `function(x)`. */
+function handlerParam(model: monaco.editor.ITextModel, line: number): string {
+    for (let at = line; at > 0; at--) {
+        const match = /function\s*\(\s*([A-Za-z_]\w*)/.exec(model.getLineContent(at));
+        if (match) {
+            return match[1];
+        }
+    }
+    return '';
+}
+
+/** Members after a dotted chain, or null when the chain leads nowhere known. */
+function membersOf(parts: string[], param: string): Entry[] | null {
+    if (parts.length === 1 && parts[0] === 'log') {
+        return LOG;
+    }
+    if (parts[0] === param) {
+        if (parts.length === 1) {
+            return EVENT;
+        }
+        if (parts.length === 2 && (parts[1] === 'state' || parts[1] === 'old_state')) {
+            return STATE;
+        }
+    }
+    return null;
+}
+
+let registered = false;
+
+/** Register the completion provider once, whatever number of editors come and go. */
+export function registerLanguage(): void {
+    if (registered) {
+        return;
+    }
+    registered = true;
+
+    monaco.languages.registerCompletionItemProvider(LANGUAGE_ID, {
+        triggerCharacters: ['.'],
+        provideCompletionItems: (model, position) => {
+            const upToCursor = model.getValueInRange({
+                startLineNumber: position.lineNumber,
+                startColumn: 1,
+                endLineNumber: position.lineNumber,
+                endColumn: position.column,
+            });
+
+            // Nothing inside a comment or an unclosed string -- least of all while an object id is typed.
+            const bare = upToCursor.replace(/\\./g, '');
+            if (bare.includes('--') || (bare.match(/["']/g) || []).length % 2 === 1) {
+                return { suggestions: [] };
+            }
+
+            const chain = /([A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*)*)\s*\.\s*(\w*)$/.exec(upToCursor);
+            if (chain) {
+                const parts = chain[1].split('.').map(part => part.trim());
+                const written = chain[2];
+                const range: monaco.IRange = {
+                    startLineNumber: position.lineNumber,
+                    startColumn: position.column - written.length,
+                    endLineNumber: position.lineNumber,
+                    endColumn: position.column,
+                };
+                const members = membersOf(parts, handlerParam(model, position.lineNumber));
+                return { suggestions: (members || []).map(entry => toCompletion(entry, range)) };
+            }
+
+            const word = model.getWordUntilPosition(position);
+            const range: monaco.IRange = {
+                startLineNumber: position.lineNumber,
+                startColumn: word.startColumn,
+                endLineNumber: position.lineNumber,
+                endColumn: word.endColumn,
+            };
+            return { suggestions: GLOBALS.map(entry => toCompletion(entry, range)) };
+        },
+    });
+}
+
+/** Underline what the engine found wrong with a script, or clear it when there is nothing. */
+export function setProblems(model: monaco.editor.ITextModel, problems: Problem[]): void {
+    monaco.editor.setModelMarkers(
+        model,
+        OWNER,
+        problems.map(problem => ({
+            message: problem.code ? `${problem.message} (${problem.code})` : problem.message,
+            severity: problem.severity === 'error' ? monaco.MarkerSeverity.Error : monaco.MarkerSeverity.Warning,
+            startLineNumber: problem.line,
+            startColumn: problem.column,
+            endLineNumber: problem.endLine,
+            endColumn: problem.endColumn,
+        })),
+    );
+}
