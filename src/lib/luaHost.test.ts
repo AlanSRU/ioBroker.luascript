@@ -858,4 +858,29 @@ describe('review round 1', () => {
         assert.deepEqual(host.running(), []);
         await host.stopAll();
     });
+
+    it('an xpcall message handler cannot run past the CPU limit', async () => {
+        const { host, problems, writes } = makeHost({ cpuMs: 100 });
+        await host.load(
+            's.xpcall',
+            `on("t.0.in", function()
+                xpcall(function() while true do end end, function(e)
+                    local t = os.clock()
+                    while os.clock() - t < 3 do end
+                    return e
+                end)
+            end)
+            set_state("r.ok", select(2, xpcall(function() error("plain") end, function(e) return "handled" end)), true)`,
+        );
+        const t0 = Date.now();
+        await host.dispatch('t.0.in', { val: 1 }, null);
+        assert.ok(Date.now() - t0 < 1_000, `held the event loop for ${Date.now() - t0} ms`);
+        assert.equal(problems.at(-1)?.id, 's.xpcall');
+        assert.deepEqual(
+            writes,
+            [{ id: 'luascript.0.r.ok', val: 'handled', ack: true }],
+            'other errors still reach the handler',
+        );
+        await host.stopAll();
+    });
 });

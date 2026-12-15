@@ -329,6 +329,16 @@ const SANDBOX = `
         return load_(chunk, name, "t")
     end
     string.dump = nil
+    -- Lua runs an xpcall message handler with hooks off when the CPU-limit error passes through it, so a slow
+    -- handler would run unbounded: the limit error skips the script's handler
+    local xpcall_, find = xpcall, string.find
+    xpcall = function(f, h, ...)
+        if type(h) ~= "function" then return xpcall_(f, h, ...) end
+        return xpcall_(f, function(e)
+            if type(e) == "string" and find(e, "timeout exceeded: ", 1, true) then return e end
+            return h(e)
+        end, ...)
+    end
 `;
 
 // The script API as Lua sees it. Handlers stay in Lua (a JS wrapper of a Lua function could not

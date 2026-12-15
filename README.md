@@ -86,7 +86,11 @@ script at start with a hint, so it can't turn into a trigger that fires on every
 
 - **CPU:** a handler that runs longer than its budget is stopped, along with its script. The budget
   applies to each stretch of work, so waiting for the database does not count. A script that waits for
-  more than 60 s in total is stopped as well.
+  more than 60 s in total is stopped as well. When the overrun happens inside a coroutine the script
+  created itself, and the script catches the error from `coroutine.resume`, only that coroutine is
+  stopped: the script carries on and no problem is reported.
+- **What the CPU budget cannot interrupt:** a single library call, such as a very slow `string.find`
+  pattern, runs to its end, and so does `__gc` cleanup code. Keep patterns simple on long text.
 - **Memory:** a script that grows past its cap is stopped.
 - **What scripts cannot do:** read or write files, run programs, load modules (`require`), use the
   network, or reach into the adapter's JavaScript. `os` offers only `time`, `clock`, `date` and
