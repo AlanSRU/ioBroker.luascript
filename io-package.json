@@ -1,7 +1,7 @@
 {
     "common": {
         "name": "luascript",
-        "version": "0.0.3",
+        "version": "0.0.4",
         "title": "Lua scripts (spike)",
         "titleLang": {
             "en": "Lua scripts (spike)"
@@ -32,6 +32,9 @@
         ],
         "tier": 3,
         "news": {
+            "0.0.4": {
+                "en": "Trigger conditions for on(), set_timeout/set_interval/clear_timer, send_to"
+            },
             "0.0.3": {
                 "en": "Editor tab (fork of the ioBroker.python tab): tree, Monaco, syntax check, log pane"
             },

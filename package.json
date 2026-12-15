@@ -1,6 +1,6 @@
 {
   "name": "iobroker.luascript",
-  "version": "0.0.3",
+  "version": "0.0.4",
   "description": "Spike: sandboxed Lua script engine for ioBroker (wasmoon)",
   "type": "commonjs",
   "engines": {

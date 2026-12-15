@@ -12,8 +12,29 @@ on("0_userdata.0.in", function(event)
 end)
 ```
 
-`on(pattern, handler)` calls the handler whenever a matching state changes. `*` is the only
-wildcard: `on("hue.0.*.on", ...)`.
+`on(pattern, handler)` calls the handler on every write to a matching state, even when the value
+stays the same. `*` is the only wildcard: `on("hue.0.*.on", ...)`.
+
+### Conditions
+
+Pass a table instead of a pattern to fire only on some writes:
+
+```lua
+on({ id = "0_userdata.0.temp", change = "ne", ack = true, val_gt = 25 }, function(event)
+    log.warn("too warm: " .. event.state.val)
+end)
+```
+
+| Key | Fires when |
+|---|---|
+| `id` | a pattern, or a list of patterns (any of them) |
+| `change` | the value compared with the old one: `"ne"`, `"eq"`, `"gt"`, `"ge"`, `"lt"`, `"le"`, or `"any"` (the default) |
+| `val`, `ack`, `q`, `from`, `ts`, `lc` | the new state's field equals this; a list means "any of these" |
+| `val_ne`, `val_gt`, `val_ge`, `val_lt`, `val_le` | compare instead of equal (works for every field above) |
+| `old_val`, `old_val_gt`, ... | the same, against the state before the write |
+
+All conditions must hold. An unknown key stops the script when it starts, so a JavaScript-style
+`valGt` is caught straight away (the log says "did you mean val_gt?").
 
 The handler receives one table:
 
@@ -50,6 +71,37 @@ end
 
 The `{}` button in the toolbar opens the state picker and inserts the id at the caret.
 
+## Timers
+
+```lua
+local on = false
+local blink
+blink = set_interval(function()
+    on = not on
+    set_state("0_userdata.0.lamp", on)
+end, 1000)
+
+set_timeout(function()
+    clear_timer(blink)
+end, 10000)
+```
+
+`set_timeout(fn, ms)` runs once, `set_interval(fn, ms)` repeats (at least every 100 ms). Both return
+an id for `clear_timer(id)`. All timers stop with the script; a script can have up to 1000 at once.
+
+To stop an interval from inside itself, declare the variable first (`local t` then `t = set_interval(...)`).
+In `local t = set_interval(function() clear_timer(t) end, ...)` the `t` inside the function is a different,
+empty variable, so `clear_timer` reports an error.
+Each run of a timer has the same CPU budget as a handler.
+
+## Messages to other adapters
+
+```lua
+send_to("telegram.0", "send", { text = "Door open" })
+```
+
+`send_to(instance, command, message)` sends a message and does not wait for an answer.
+
 ## Logging
 
 `log.info(msg)`, `log.warn(msg)`, `log.error(msg)` and `log.debug(msg)` write to the ioBroker log,
@@ -64,8 +116,8 @@ on_stop(function()
 end)
 ```
 
-`on_stop` handlers run when the script is disabled, edited or the adapter stops. Subscriptions and
-schedules are removed for you.
+`on_stop` handlers run when the script is disabled, edited or the adapter stops. Subscriptions,
+schedules and timers are removed for you.
 
 ## What is not available
 

@@ -40,6 +40,13 @@ class LuaScript extends utils.Adapter {
                 },
                 getState: (id) => this.getForeignStateAsync(id),
                 log: (level, msg) => this.log[level](msg),
+                sendTo: (instance, command, message) => this.sendTo(instance, command, message),
+                timers: {
+                    setTimeout: (fn, ms) => this.setTimeout(fn, ms),
+                    clearTimeout: (h) => this.clearTimeout(h),
+                    setInterval: (fn, ms) => this.setInterval(fn, ms),
+                    clearInterval: (h) => this.clearInterval(h),
+                },
                 problem: (id, reason) => {
                     this.setProblem(id, reason).catch((e) => this.log.warn(`scriptProblem ${id}: ${e.message}`));
                 },

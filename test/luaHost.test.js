@@ -9,9 +9,12 @@ function makeHost(limits, { states = {}, getDelayMs = 0 } = {}) {
     const writes = [];
     const logs = [];
     const problems = [];
+    const sends = [];
     const host = new LuaHost(
         {
             setState: (id, val, ack) => writes.push({ id, val, ack }),
+            sendTo: (instance, command, message) => sends.push({ instance, command, message }),
+            timers: { setTimeout, clearTimeout, setInterval, clearInterval },
             getState: async (id) => {
                 await sleep(getDelayMs);
                 return states[id] ?? null;
@@ -21,7 +24,7 @@ function makeHost(limits, { states = {}, getDelayMs = 0 } = {}) {
         },
         limits,
     );
-    return { host, writes, logs, problems };
+    return { host, writes, logs, problems, sends };
 }
 
 const DOUBLE = `
@@ -214,4 +217,103 @@ test('check reports syntax errors with their line, without running anything', as
     const [p] = await host.check('local a = 1\nif a then\n  x = \nend\n');
     assert.equal(p.line, 4, JSON.stringify(p));
     assert.match(p.message, /unexpected symbol near 'end'/);
+});
+
+const st = (val, ack = false) => ({ val, ack, ts: Date.now(), lc: Date.now(), from: 'system.adapter.x.0', q: 0 });
+
+test('on() conditions: change, ack, comparisons, lists, old_ fields', async () => {
+    const { host, writes } = makeHost();
+    await host.load(
+        's.cond',
+        `
+        on({ id = "t.0.a", change = "ne" }, function(e) set_state("t.0.ne", e.state.val) end)
+        on({ id = "t.0.a", ack = true, val_gt = 10 }, function(e) set_state("t.0.big", e.state.val) end)
+        on({ id = { "t.0.b", "t.0.c" }, val = { "on", "open" } }, function(e) set_state("t.0.list", e.id) end)
+        on({ id = "t.0.a", old_val_lt = 5, val_ge = 5 }, function(e) set_state("t.0.cross", e.state.val) end)
+        `,
+    );
+    const got = (id) => writes.filter((w) => w.id === id).map((w) => w.val);
+    await host.dispatch('t.0.a', st(3), undefined); // first: change ne fires (no old state)
+    await host.dispatch('t.0.a', st(3), st(3)); // same value: ne does not fire
+    await host.dispatch('t.0.a', st(12, false), st(3)); // command, not ack: big does not fire; crosses 5
+    await host.dispatch('t.0.a', st(12, true), st(12)); // ack and > 10, but unchanged
+    await host.dispatch('t.0.b', st('open'), undefined);
+    await host.dispatch('t.0.c', st('closed'), undefined);
+    assert.deepEqual(got('t.0.ne'), [3, 12]);
+    assert.deepEqual(got('t.0.big'), [12]);
+    assert.deepEqual(got('t.0.list'), ['t.0.b']);
+    assert.deepEqual(got('t.0.cross'), [12]);
+    assert.deepEqual(host.patterns().sort(), ['t.0.a', 't.0.b', 't.0.c']);
+    await host.stopAll();
+});
+
+test('on() refuses unknown conditions at load, with the snake_case hint', async () => {
+    const { host, logs } = makeHost();
+    assert.equal(await host.load('s.bad1', `on({ id = "t.0.a", valGt = 1 }, function() end)`), false);
+    assert.ok(logs.some((l) => l.includes('unknown condition "valGt" (did you mean "val_gt"?)')), logs.join('\n'));
+    assert.equal(await host.load('s.bad2', `on({ id = "t.0.a", change = "maybe" }, function() end)`), false);
+    assert.equal(await host.load('s.bad3', `on({ change = "ne" }, function() end)`), false);
+    assert.deepEqual(host.patterns(), []);
+});
+
+test('set_timeout fires once, set_interval repeats, clear_timer stops it', async () => {
+    const { host, writes } = makeHost();
+    await host.load(
+        's.timers',
+        `
+        set_timeout(function() set_state("t.0.once", 1) end, 20)
+        local n = 0
+        local iv
+        iv = set_interval(function()
+            n = n + 1
+            set_state("t.0.tick", n)
+            if n == 3 then clear_timer(iv) end
+        end, 100)
+        local gone = set_timeout(function() set_state("t.0.never", 1) end, 50)
+        clear_timer(gone)
+        `,
+    );
+    await sleep(550);
+    const got = (id) => writes.filter((w) => w.id === id).map((w) => w.val);
+    assert.deepEqual(got('t.0.once'), [1]);
+    assert.deepEqual(got('t.0.tick'), [1, 2, 3]);
+    assert.deepEqual(got('t.0.never'), []);
+    assert.equal(host.scripts.get('s.timers').timers.size, 0, 'finished and cleared timers are released');
+    await host.stopAll();
+});
+
+test('clear_timer with a nil id (the self-reference trap) is an error, not silently ignored', async () => {
+    const { host, writes, logs } = makeHost();
+    await host.load(
+        's.trap',
+        `local iv = set_interval(function() set_state("t.0.trap", 1); clear_timer(iv) end, 100)`,
+    );
+    await sleep(350);
+    assert.ok(logs.some((l) => /clear_timer: expected a timer id, got nil/.test(l)), logs.join('\n'));
+    await host.stopAll();
+    assert.ok(writes.length >= 1);
+});
+
+test('timers stop with the script; a runaway timer handler is stopped by the CPU limit', async () => {
+    const { host, writes, problems } = makeHost({ cpuMs: 50 });
+    await host.load('s.iv', `set_interval(function() set_state("t.0.iv", 1) end, 100)`);
+    await sleep(250);
+    await host.unload('s.iv');
+    const count = writes.length;
+    await sleep(300);
+    assert.equal(writes.length, count, 'interval kept firing after stop');
+
+    await host.load('s.spin', `set_timeout(function() while true do end end, 10)`);
+    await sleep(300);
+    assert.equal(host.scripts.get('s.spin').running, false);
+    assert.ok(problems.some((p) => p.id === 's.spin' && /limit exceeded/.test(p.reason)));
+});
+
+test('send_to passes instance, command and a plain message; bad instance is an error', async () => {
+    const { host, sends, logs } = makeHost();
+    await host.load('s.send', `send_to("telegram.0", "send", { text = "hi", n = 2 })`);
+    assert.deepEqual(sends, [{ instance: 'telegram.0', command: 'send', message: { text: 'hi', n: 2 } }]);
+    assert.equal(await host.load('s.send2', `send_to("telegram", "send", "x")`), false);
+    assert.ok(logs.some((l) => l.includes('is not an instance like "telegram.0"')));
+    await host.stopAll();
 });

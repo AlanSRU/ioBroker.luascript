@@ -38,7 +38,13 @@ on_stop(function() log.info("bye") end)
 
 The API so far:
 
-- `on(pattern, fn)`: `*` is the only wildcard; `fn` gets `{id, state, old_state}`
+- `on(pattern, fn)`: `*` is the only wildcard; `fn` gets `{id, state, old_state}`; fires on every write
+- `on({id=..., change="ne", ack=true, val_gt=25, ...}, fn)`: conditions, named like the
+  [python engine](https://github.com/ioBroker/ioBroker.python)'s: `change`, and `val`/`ack`/`q`/`from`/`ts`/`lc`
+  with `_ne`/`_gt`/`_ge`/`_lt`/`_le` and `old_` variants. An unknown key (`valGt`) stops the script at start
+- `set_timeout(fn, ms)`, `set_interval(fn, ms)` (at least 100 ms), `clear_timer(id)`: up to 1000 per script,
+  stopped with the script
+- `send_to(instance, command, message)`: fire-and-forget
 - `schedule(cron, fn)`: 5 fields, or 6 with seconds first ([croner](https://github.com/hexagon/croner))
 - `get_state(id)`: returns `{val, ack, ts, ...}` or `nil`; reads the database, so it waits
 - `set_state(id, val, ack)`
