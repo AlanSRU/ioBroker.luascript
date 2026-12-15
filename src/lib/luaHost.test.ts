@@ -547,7 +547,14 @@ it('create_state: below this instance or 0_userdata.0 only, never changes what e
         common: { type: 'number', name: 'counter', role: 'state', read: true, write: true },
         initial: 0,
     });
-    assert.deepEqual(created[1].common, { role: 'switch', name: 'Lamp', type: 'boolean', read: true, write: true });
+    assert.deepEqual(created[1].common, {
+        role: 'switch',
+        name: 'Lamp',
+        type: 'boolean',
+        read: true,
+        write: true,
+        def: false,
+    });
     assert.equal(objects['luascript.0.exists'].common.name, 'old');
 
     assert.equal(await host.load('s.c2', `create_state("hm.0.foo", 1)`), false);
@@ -716,7 +723,7 @@ it('a bare name means a state below this instance, as create_state puts it there
     await host.stopAll();
 });
 
-it('every CPU hook added to the WebAssembly table is removed again (wasmoon 1.16.0 leak)', async () => {
+it('runs add no CPU hooks to the WebAssembly table, and stopping frees the one per script (wasmoon 1.16.0 leak)', async () => {
     const { host, writes } = makeHost({}, { states: { 't.0.level': { val: 1, ack: true, q: 0, lc: null } } });
     await host.load(
         's.hooks',
@@ -724,22 +731,114 @@ it('every CPU hook added to the WebAssembly table is removed again (wasmoon 1.16
     );
     const module = (host as any).scripts.get('s.hooks').engine.global.lua.module;
     let added = 0;
-    let removed = 0;
+    const removed: number[] = [];
     const add = module.addFunction;
     const remove = module.removeFunction;
     module.addFunction = (...a: unknown[]) => {
         added++;
         return add(...a);
     };
-    module.removeFunction = (...a: unknown[]) => {
-        removed++;
-        return remove(...a);
+    module.removeFunction = (ptr: number) => {
+        removed.push(ptr);
+        return remove(ptr);
     };
     for (let i = 0; i < 50; i++) {
         await host.dispatch('t.0.in', { val: i, ack: true }, null);
     }
     assert.equal(writes.length, 50);
-    assert.ok(added >= 100, `a hook per resume, two resumes per run (got ${added})`);
-    assert.equal(removed, added);
+    assert.equal(added, 0, 'no hook per run');
+    const hook = (host as any).scripts.get('s.hooks').hookPtr;
+    assert.ok(hook > 0);
     await host.stopAll();
+    assert.ok(removed.includes(hook), "the script's hook is freed when it stops");
+});
+
+describe('review round 1', () => {
+    it('no Promise or Error global, and no host promise reachable from a script coroutine', async () => {
+        const rejections: unknown[] = [];
+        const onRejection = (e: unknown): void => {
+            rejections.push(e);
+        };
+        process.on('unhandledRejection', onRejection);
+        try {
+            const { host, writes } = makeHost({}, { states: { 'x.0.level': { val: 7, ack: true, q: 0, lc: null } } });
+            await host.load(
+                's.promise',
+                `
+                set_state("r.globals", Promise == nil and Error == nil, true)
+                local co = coroutine.create(function() return get_state("x.0.level") end)
+                local _, p = coroutine.resume(co)
+                set_state("r.userdata", type(p) == "userdata", true)
+                if type(p) == "userdata" then pcall(function() p:next(function() error("x") end) end) end
+                `,
+            );
+            await sleep(50);
+            const r = Object.fromEntries(writes.map(w => [w.id, w.val]));
+            assert.equal(r['luascript.0.r.globals'], true);
+            assert.equal(r['luascript.0.r.userdata'], false);
+            assert.deepEqual(rejections, []);
+            await host.stopAll();
+        } finally {
+            process.off('unhandledRejection', onRejection);
+        }
+    });
+
+    it('a coroutine kept between runs still works after other scripts ran', async () => {
+        const { host, writes, logs } = makeHost();
+        await host.load(
+            's.co',
+            `
+            local n = 0
+            co = coroutine.create(function() while true do for i = 1, 20000 do end; n = n + 1; set_state("r.co", n, true); coroutine.yield() end end)
+            on("t.0.in", function() assert(coroutine.resume(co)) end)
+            `,
+        );
+        await host.load('s.other', `on("t.0.x", function() set_state("r.other", 1, true) end)`);
+        for (let i = 0; i < 3; i++) {
+            await host.dispatch('t.0.x', { val: i }, null);
+            await host.dispatch('t.0.in', { val: i }, null);
+        }
+        assert.deepEqual(
+            writes.filter(w => w.id === 'luascript.0.r.co').map(w => w.val),
+            [1, 2, 3],
+            logs.join('\n'),
+        );
+        await host.stopAll();
+    });
+
+    it('overlapping reloads of one script leave exactly one copy running', async () => {
+        const { host, writes } = makeHost(
+            {},
+            { getDelayMs: 150, states: { 'x.0.level': { val: 1, ack: true, q: 0, lc: null } } },
+        );
+        const src = (v: string): string =>
+            `set_interval(function() set_state("r.tick", "${v}", true) end, 100)
+             on_stop(function() get_state("x.0.level") end)`;
+        await host.load('s.r', src('v1'));
+        await Promise.all([host.load('s.r', src('v2')), host.load('s.r', src('v3'))]);
+        writes.length = 0;
+        await sleep(350);
+        assert.deepEqual([...new Set(writes.map(w => w.val))], ['v3']);
+        await host.stopAll();
+        writes.length = 0;
+        await sleep(250);
+        assert.deepEqual(writes, [], 'nothing keeps running after stopAll');
+    });
+
+    it('load without env sees the globals', async () => {
+        const { host, writes } = makeHost();
+        await host.load('s.load', `set_state("r.pi", load("return math.pi")() == math.pi, true)`);
+        assert.deepEqual(writes, [{ id: 'luascript.0.r.pi', val: true, ack: true }]);
+        await host.stopAll();
+    });
+
+    it('the wall limit also stops a run whose database read never answers', async () => {
+        const { host, problems } = makeHost({ wallMs: 300 }, { getDelayMs: 5_000 });
+        await host.load('s.wall', `on("t.0.in", function() get_state("x.0.level") end)`);
+        const t0 = Date.now();
+        await host.dispatch('t.0.in', { val: 1 }, null);
+        assert.ok(Date.now() - t0 < 1_500, `took ${Date.now() - t0} ms`);
+        assert.equal(problems.at(-1)?.id, 's.wall');
+        await host.stopAll();
+    });
 });

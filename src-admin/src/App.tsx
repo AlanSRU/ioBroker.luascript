@@ -629,7 +629,6 @@ export default class App extends GenericApp<AppProps, AppState> {
         // so asking for the log before `instance` is in state would throw the first lines away.
         this.socket.registerLogHandler(this.onLog);
         await this.socket.requireLog(true);
-
     }
 
     /**
@@ -988,6 +987,40 @@ ${entry.message}`,
     }
 
     /**
+     * Would `id` sit below a script, or (for a script) have scripts below it? Dots in a name make folders, and a
+     * script cannot hold anything: the object tree would get a script with children, and the problem states a
+     * state below a state.
+     */
+    private placementProblem(id: string, isScript: boolean): string | null {
+        const parts = id.substring(PREFIX.length).split('.');
+        for (let i = 1; i < parts.length; i++) {
+            if (this.state.scripts[PREFIX + parts.slice(0, i).join('.')]) {
+                return I18n.t('"%s" is a script, not a folder.', parts.slice(0, i).join('.'));
+            }
+        }
+        if (isScript && Object.keys(this.state.scripts).some(other => other.startsWith(`${id}.`))) {
+            return I18n.t('There are scripts below that name.');
+        }
+        return null;
+    }
+
+    /** Create the folder objects a dotted id implies, so the script does not hang below nothing. */
+    private async createParents(id: string): Promise<void> {
+        const parts = id.substring(PREFIX.length).split('.');
+        for (let i = 1; i < parts.length; i++) {
+            const folder = PREFIX + parts.slice(0, i).join('.');
+            if (!this.state.folders[folder]) {
+                await this.socket.setObject(folder, {
+                    _id: folder,
+                    type: 'channel',
+                    common: { name: parts[i - 1] },
+                    native: {},
+                } as unknown as ioBroker.SettableObject);
+            }
+        }
+    }
+
+    /**
      * Validate a name while it is being typed.
      *
      * Both namespaces are checked, not just the one being created: a script and a folder are both
@@ -1013,7 +1046,7 @@ ${entry.message}`,
         if (this.state.folders[id]) {
             return { id, problem: I18n.t('A folder with that name already exists.') };
         }
-        return { id, problem: null };
+        return { id, problem: this.placementProblem(id, true) };
     }
 
     /**
@@ -1050,6 +1083,10 @@ ${entry.message}`,
         if (this.state.scripts[id]) {
             return this.showError(I18n.t('A script with that name already exists.'));
         }
+        const placement = this.placementProblem(id, true);
+        if (placement) {
+            return this.showError(placement);
+        }
 
         const obj = {
             _id: id,
@@ -1066,6 +1103,7 @@ ${entry.message}`,
             native: {},
         };
         try {
+            await this.createParents(id);
             await this.socket.setObject(id, obj as unknown as ioBroker.SettableObject);
             this.setState({
                 tabs: this.state.tabs.includes(id) ? this.state.tabs : [...this.state.tabs, id],
@@ -1087,6 +1125,12 @@ ${entry.message}`,
         if (this.state.folders[id]) {
             return this.showError(I18n.t('A folder with that name already exists.'));
         }
+        const placement = this.state.scripts[id]
+            ? I18n.t('A script with that name already exists.')
+            : this.placementProblem(id, false);
+        if (placement) {
+            return this.showError(placement);
+        }
 
         const obj = {
             _id: id,
@@ -1095,6 +1139,7 @@ ${entry.message}`,
             native: {},
         };
         try {
+            await this.createParents(id);
             await this.socket.setObject(id, obj as unknown as ioBroker.SettableObject);
             this.setState({ expanded: [...this.state.expanded, id] });
         } catch (error) {
@@ -1125,6 +1170,11 @@ ${entry.message}`,
         if (this.state.scripts[newId] || this.state.folders[newId]) {
             throw new Error(I18n.t('%s already exists there', newId.substring(PREFIX.length)));
         }
+        const placement = this.placementProblem(newId, true);
+        if (placement) {
+            throw new Error(placement);
+        }
+        await this.createParents(newId);
         await this.socket.setObject(newId, next as unknown as ioBroker.SettableObject);
         this.followRename(scriptId, newId);
         await this.socket.delObject(scriptId);
@@ -1943,7 +1993,9 @@ ${entry.message}`,
                         <Tooltip
                             slotProps={{ popper: { sx: { pointerEvents: 'none' } } }}
                             title={
-                                instanceAlive ? I18n.t('Format the script (Shift+Alt+F)') : I18n.t('Instance is disabled')
+                                instanceAlive
+                                    ? I18n.t('Format the script (Shift+Alt+F)')
+                                    : I18n.t('Instance is disabled')
                             }
                         >
                             <span>

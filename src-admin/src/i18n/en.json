@@ -73,5 +73,7 @@
     "Undo": "Undo",
     "Which engine runs this script": "Which engine runs this script",
     "no instance": "no instance",
-    "no luascript instance": "no luascript instance"
+    "no luascript instance": "no luascript instance",
+    "\"%s\" is a script, not a folder.": "\"%s\" is a script, not a folder.",
+    "There are scripts below that name.": "There are scripts below that name."
 }

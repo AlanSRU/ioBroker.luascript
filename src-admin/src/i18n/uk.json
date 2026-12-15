@@ -73,5 +73,7 @@
     "Undo": "Скасувати",
     "Which engine runs this script": "Який двигун запускає цей сценарій",
     "no instance": "жодного екземпляра",
-    "no luascript instance": "немає екземпляра luascript"
+    "no luascript instance": "немає екземпляра luascript",
+    "\"%s\" is a script, not a folder.": "«%s» — це скрипт, а не папка.",
+    "There are scripts below that name.": "Під цією назвою вже є скрипти."
 }

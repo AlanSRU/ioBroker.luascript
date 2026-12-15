@@ -73,5 +73,7 @@
     "Undo": "Ongedaan maken",
     "Which engine runs this script": "Welke engine voert dit script uit",
     "no instance": "geen exemplaar",
-    "no luascript instance": "geen luascript-instantie"
+    "no luascript instance": "geen luascript-instantie",
+    "\"%s\" is a script, not a folder.": "\"%s\" is een script, geen map.",
+    "There are scripts below that name.": "Er staan scripts onder die naam."
 }

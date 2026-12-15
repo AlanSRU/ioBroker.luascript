@@ -111,5 +111,26 @@
         "enableSecrets": false
     },
     "objects": [],
-    "instanceObjects": []
+    "instanceObjects": [
+        {
+            "_id": "scriptProblem",
+            "type": "folder",
+            "common": {
+                "name": {
+                    "en": "Scripts stopped by a problem",
+                    "de": "Durch ein Problem gestoppte Skripte",
+                    "ru": "Скрипты, остановленные из-за проблемы",
+                    "pt": "Scripts parados por um problema",
+                    "nl": "Scripts gestopt door een probleem",
+                    "fr": "Scripts arrêtés par un problème",
+                    "it": "Script fermati da un problema",
+                    "es": "Scripts detenidos por un problema",
+                    "pl": "Skrypty zatrzymane przez problem",
+                    "uk": "Скрипти, зупинені через проблему",
+                    "zh-cn": "因问题而停止的脚本"
+                }
+            },
+            "native": {}
+        }
+    ]
 }

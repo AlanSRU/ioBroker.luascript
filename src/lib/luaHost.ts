@@ -10,7 +10,8 @@
  */
 import { Cron } from 'croner';
 import * as SunCalc from 'suncalc2';
-import { LUA_REGISTRYINDEX, LuaFactory, LuaReturn } from 'wasmoon';
+import { randomUUID } from 'node:crypto';
+import { LUA_REGISTRYINDEX, LuaEventMasks, LuaFactory, LuaReturn } from 'wasmoon';
 import type { LuaEngine, LuaThread as Thread } from 'wasmoon';
 import { ObjectInfo, type StateInfo } from './objectInfo';
 
@@ -27,6 +28,12 @@ export interface Limits {
 const DEFAULTS: Limits = { cpuMs: 200, memoryBytes: 8 * 1024 * 1024, wallMs: 60_000 };
 /** Active timers per script, so a script cannot pile up host resources */
 const MAX_TIMERS = 1000;
+/** Most on() triggers, schedules and unanswered database reads a script may hold */
+const MAX_TRIGGERS = 1000;
+const MAX_SCHEDULES = 1000;
+const MAX_WAITS = 1000;
+/** Instructions between two checks of the CPU budget */
+const HOOK_EVERY = 1000;
 /** A shorter interval would mostly measure the engine, not do anything useful */
 const MIN_INTERVAL_MS = 100;
 /** Largest delay a JS timer takes (about 24.8 days) */
@@ -114,26 +121,6 @@ function dropNulls(v: unknown): unknown {
         return out;
     }
     return v;
-}
-
-/** Whether the installed wasmoon's `setTimeout(undefined)` forgets the CPU hook without freeing it; checked once */
-let forgetsHook: boolean | undefined;
-
-/**
- * Switch off the CPU hook of a thread. wasmoon 1.16.0's `setTimeout(undefined)` drops the hook without removing it
- * from the WebAssembly function table, which leaks about 1.5 KB per run in the adapter process (60,000 runs:
- * 94 MB instead of 5 MB). Fixed upstream in ceifa/wasmoon#166, not released yet; a wasmoon with the fix frees the
- * hook itself, so it is only freed here when the installed version does not.
- *
- * @param th the thread whose hook goes
- */
-function clearCpuHook(th: Thread): void {
-    const pointer = (th as unknown as { hookFunctionPointer?: number }).hookFunctionPointer;
-    th.setTimeout(undefined);
-    forgetsHook ??= !String(Object.getPrototypeOf(th).setTimeout).includes('removeFunction');
-    if (pointer && forgetsHook) {
-        th.lua.module.removeFunction(pointer);
-    }
 }
 
 /**
@@ -336,7 +323,11 @@ const SANDBOX = `
     os = { time = os_.time, clock = os_.clock, date = os_.date, difftime = os_.difftime }
     -- precompiled bytecode is unverified and can corrupt the VM: source text only
     local load_ = load
-    load = function(chunk, name, _, env) return load_(chunk, name, "t", env) end
+    -- an env given as nil is still an env, so only pass it on when the script gave one
+    load = function(chunk, name, _, ...)
+        if select("#", ...) > 0 then return load_(chunk, name, "t", ...) end
+        return load_(chunk, name, "t")
+    end
     string.dump = nil
 `;
 
@@ -360,6 +351,18 @@ const API = `
     __host_on, __host_schedule, __host_on_stop, __host_get = nil, nil, nil, nil
     __host_timer, __host_clear = nil, nil
     __host_object, __host_create, __host_astro, __host_secret = nil, nil, nil, nil
+    -- Database reads come back as a token. wait() hands it to the host's runner with a yield it recognises by
+    -- NONCE; the runner resumes with ok, value. Anything else resuming it (a script's own coroutine caught the
+    -- yield) is an error, and no host promise ever reaches Lua.
+    local NONCE, yield = __host_nonce, coroutine.yield
+    __host_nonce = nil
+    local function wait(token)
+        local ok, v = yield(NONCE, token)
+        if ok == true then return v end
+        if ok == false then error(v, 3) end
+        error("get_state, get_object and create_state only work in the script body or a handler, "
+            .. "not inside a coroutine of the script", 3)
+    end
 
     -- on("id.*", fn) fires on every write; on({ id = ..., change = "ne", val_gt = 5, ... }, fn) only when
     -- the conditions hold
@@ -421,11 +424,11 @@ const API = `
     json = { decode = host_json_decode, encode = host_json_encode }
     function on_stop(fn) host_on_stop(add(fn)) end
     -- these wait for the database; only from inside the script body or a handler
-    function get_state(id) return host_get(tostring(id)):await() end
-    function get_object(id) return host_object(tostring(id)):await() end
+    function get_state(id) return wait(host_get(tostring(id))) end
+    function get_object(id) return wait(host_object(tostring(id))) end
     function create_state(id, initial, common)
         if common ~= nil and type(common) ~= "table" then error("create_state(id, initial, { type = ..., role = ... })", 2) end
-        return host_create(tostring(id), initial, common):await()
+        return wait(host_create(tostring(id), initial, common))
     end
     function get_astro(name, shift, days) return host_astro(tostring(name), shift, days) end
 
@@ -477,6 +480,15 @@ class LuaScript {
     /** Whether the script is running */
     running = false;
     private engine: LuaEngine | null = null;
+    /** The CPU-budget hook, one per Lua state: coroutines copy their creator's hook, so it must outlive a run */
+    private hookPtr = 0;
+    /** When the running resume's CPU budget ends; Infinity between resumes */
+    private cpuDeadline = Infinity;
+    /** Database reads the script waits for, by token */
+    private readonly waits = new Map<number, Promise<unknown>>();
+    private waitSeq = 0;
+    /** Marks the runner's own yields, so a script cannot fake or intercept one */
+    private readonly nonce = randomUUID();
 
     /**
      * @param factory shared wasm module
@@ -573,6 +585,9 @@ class LuaScript {
         common.role = common.role ?? 'state';
         common.read = common.read ?? true;
         common.write = common.write ?? true;
+        if (common.def === undefined && (common.type === 'string' || common.type === 'boolean')) {
+            common.def = typeof initial === common.type ? initial : common.type === 'string' ? '' : false;
+        }
         return common;
     }
 
@@ -633,11 +648,19 @@ class LuaScript {
         const { cpuMs, memoryBytes } = this.limits;
         this.engine = await this.factory.createEngine({
             enableProxy: false, // JS objects become Lua tables, not live proxies
-            injectObjects: true, // needed for promises (get_state); they arrive as opaque userdata
+            injectObjects: false, // no Promise/Error globals: database reads go through wait() tokens
             traceAllocations: true,
             functionTimeout: cpuMs, // covers JS -> Lua callbacks outside the coroutine runner
         });
         const g = this.engine.global;
+        const lua = g.lua;
+        this.hookPtr = lua.module.addFunction((L: number) => {
+            if (Date.now() > this.cpuDeadline) {
+                lua.lua_pushstring(L, `timeout exceeded: more than ${cpuMs} ms of CPU in one go`);
+                lua.lua_error(L);
+            }
+        }, 'vii');
+        g.set('__host_nonce', this.nonce);
         const log =
             (level: 'info' | 'warn' | 'error' | 'debug') =>
             (msg: unknown): void =>
@@ -646,19 +669,23 @@ class LuaScript {
         g.set('set_state', (id: unknown, val: unknown, ack: unknown) => {
             this.api.setState(this.fullId(String(id)), val, ack === true);
         });
-        g.set('__host_get', async (id: string) => plain(await this.api.getState(this.fullId(id))));
+        g.set('__host_get', (id: string) => this.waitFor(this.api.getState(this.fullId(id)).then(s => plain(s))));
         // checks happen before the promise, so a refusal is an error at the script's line
         g.set('__host_object', (id: string) => {
             if (id.startsWith('system.') || id.startsWith('_design/')) {
                 throw new Error(`get_object: system objects are not readable from scripts ("${id}")`);
             }
-            return this.api
-                .getObject(this.fullId(id))
-                .then(o => (o ? plain({ type: o.type, common: o.common }) : undefined));
+            return this.waitFor(
+                this.api
+                    .getObject(this.fullId(id))
+                    .then(o => (o ? plain({ type: o.type, common: o.common }) : undefined)),
+            );
         });
         g.set('__host_create', (id: string, initial: unknown, common: Record<string, unknown> | undefined) => {
             const full = this.stateId(id);
-            return this.api.createState(full, this.stateCommon(full, initial, common || {}), plain(initial));
+            return this.waitFor(
+                this.api.createState(full, this.stateCommon(full, initial, common || {}), plain(initial)),
+            );
         });
         g.set('__host_astro', (name: string, shift: unknown, days: unknown) => {
             const { lat, lon } = this.astroArgs({ astro: name, shift }, 'get_astro');
@@ -689,6 +716,9 @@ class LuaScript {
         });
         g.set('__host_on', (spec: unknown, idx: number) => {
             // throws on an unknown condition or enum, which the script sees as an error at that line
+            if (this.triggers.length >= MAX_TRIGGERS) {
+                throw new Error(`on: too many triggers (${MAX_TRIGGERS})`);
+            }
             const t: RegisteredTrigger = { ...compileTrigger(spec), idx };
             if (t.patterns) {
                 t.patterns = t.patterns.map(p => this.fullId(p));
@@ -732,6 +762,11 @@ class LuaScript {
             this.stopHandlers.push(idx);
         });
         g.set('__host_schedule', (expr: unknown, idx: number) => {
+            if (this.crons.size >= MAX_SCHEDULES) {
+                throw new Error(
+                    `schedule: too many schedules (${MAX_SCHEDULES}); clear_schedule the ones no longer needed`,
+                );
+            }
             // throws on a bad expression, which the script sees as an error at that line
             const job: Job =
                 typeof expr === 'object' && expr
@@ -800,36 +835,98 @@ class LuaScript {
             let n = argCount;
             const deadline = Date.now() + this.limits.wallMs;
             for (;;) {
-                th.setTimeout(Date.now() + this.limits.cpuMs);
+                this.cpuDeadline = Date.now() + this.limits.cpuMs;
+                g.lua.lua_sethook(th.address, this.hookPtr, LuaEventMasks.Count, HOOK_EVERY);
                 let res;
                 try {
                     res = th.resume(n);
                 } finally {
-                    clearCpuHook(th);
+                    this.cpuDeadline = Infinity;
+                    if (!g.isClosed()) {
+                        g.lua.lua_sethook(th.address, null, 0, 0);
+                    }
                 }
                 n = 0;
                 if (res.result !== LuaReturn.Yield) {
                     th.assertOk(res.result);
                     return;
                 }
-                let yielded: unknown;
-                if (res.resultCount > 0) {
-                    yielded = th.getValue(-1);
-                    th.pop(res.resultCount);
+                const yielded: unknown[] = [];
+                for (let i = res.resultCount; i > 0; i--) {
+                    yielded.push(th.getValue(-i));
                 }
-                const p = yielded as Promise<unknown> | undefined;
-                await (p && typeof p.then === 'function' ? p : new Promise(r => setImmediate(r)));
+                th.pop(res.resultCount);
+                const token = yielded.length === 2 && yielded[0] === this.nonce ? Number(yielded[1]) : 0;
+                const wait = token ? this.waits.get(token) : undefined;
+                if (token) {
+                    this.waits.delete(token);
+                }
+                let answer: { ok: boolean; value: unknown } | undefined;
+                if (wait) {
+                    answer = await this.untilDeadline(wait, deadline);
+                } else {
+                    await new Promise(r => setImmediate(r));
+                }
                 if (this.engine !== engine) {
                     return; // stopped or replaced while waiting: abandon quietly
                 }
                 if (Date.now() > deadline) {
                     throw new Error(`timeout exceeded: still running after ${this.limits.wallMs} ms`);
                 }
+                if (answer) {
+                    th.pushValue(answer.ok);
+                    th.pushValue(answer.value);
+                    n = 2;
+                }
             }
         } finally {
             if (this.engine === engine && !g.isClosed()) {
                 g.lua.luaL_unref(g.address, LUA_REGISTRYINDEX, ref);
             }
+        }
+    }
+
+    /**
+     * Keep a database read for the runner and give the script its token. The read is marked handled at once,
+     * so a script that never waits for it cannot cause an unhandled rejection.
+     *
+     * @param p the read
+     */
+    private waitFor(p: Promise<unknown>): number {
+        if (this.waits.size >= MAX_WAITS) {
+            throw new Error(`too many database reads waiting (${MAX_WAITS})`);
+        }
+        p.catch(() => undefined);
+        const token = ++this.waitSeq;
+        this.waits.set(token, p);
+        return token;
+    }
+
+    /**
+     * Wait for a database read, but not past the run's wall deadline
+     *
+     * @param p the read
+     * @param deadline when the run's wall limit ends
+     */
+    private async untilDeadline(p: Promise<unknown>, deadline: number): Promise<{ ok: boolean; value: unknown }> {
+        const t = this.api.timers;
+        let handle: TimerHandle = null;
+        const late = new Promise<'late'>(resolve => {
+            handle = t.setTimeout(() => resolve('late'), Math.max(0, deadline - Date.now()));
+        });
+        try {
+            const r = await Promise.race([p.then(value => ({ ok: true, value })), late]);
+            if (r === 'late') {
+                throw new Error(`timeout exceeded: still running after ${this.limits.wallMs} ms`);
+            }
+            return r;
+        } catch (e) {
+            if (isLimitError(e)) {
+                throw e;
+            }
+            return { ok: false, value: message(e) };
+        } finally {
+            t.clearTimeout(handle);
         }
     }
 
@@ -937,9 +1034,15 @@ class LuaScript {
         [...this.timers.keys()].forEach(id => this.clearTimer(id));
         this.triggers = [];
         this.stopHandlers = [];
+        this.waits.clear();
         if (this.engine && !this.engine.global.isClosed()) {
+            const lua = this.engine.global.lua;
             this.engine.global.close();
+            if (this.hookPtr) {
+                lua.module.removeFunction(this.hookPtr);
+            }
         }
+        this.hookPtr = 0;
         this.engine = null;
         if (reason === 'stopped') {
             this.api.log('info', `[${this.id}] stopped`);
@@ -961,6 +1064,8 @@ export class LuaHost {
     private readonly api: HostApi;
     private readonly factory = new LuaFactory();
     private readonly scripts = new Map<string, LuaScript>();
+    /** The last load/unload queued per script id: they run one after another, never overlapping */
+    private readonly queue = new Map<string, Promise<unknown>>();
 
     /**
      * @param api host callbacks; missing ones get harmless defaults
@@ -989,11 +1094,45 @@ export class LuaHost {
      * @param id script id
      * @param source Lua source
      */
-    async load(id: string, source: string): Promise<boolean> {
-        await this.unload(id);
-        const script = new LuaScript(this.factory, id, source, this.api, this.limits);
-        this.scripts.set(id, script);
-        return script.start();
+    load(id: string, source: string): Promise<boolean> {
+        return this.serial(id, async () => {
+            await this.stopOne(id);
+            const script = new LuaScript(this.factory, id, source, this.api, this.limits);
+            this.scripts.set(id, script);
+            return script.start();
+        });
+    }
+
+    /**
+     * Queue a load or unload behind the ones already queued for the same script. Without this, a reload
+     * arriving while an on_stop handler waits for the database would start a second copy.
+     *
+     * @param id script id
+     * @param job what to do
+     */
+    private serial<T>(id: string, job: () => Promise<T>): Promise<T> {
+        const next = (this.queue.get(id) ?? Promise.resolve()).then(job);
+        const tail = next.catch(() => undefined);
+        this.queue.set(id, tail);
+        void tail.then(() => {
+            if (this.queue.get(id) === tail) {
+                this.queue.delete(id);
+            }
+        });
+        return next;
+    }
+
+    /**
+     * Stop a script now; only from inside serial()
+     *
+     * @param id script id
+     */
+    private async stopOne(id: string): Promise<void> {
+        const old = this.scripts.get(id);
+        if (old) {
+            this.scripts.delete(id);
+            await old.stop();
+        }
     }
 
     /**
@@ -1001,12 +1140,8 @@ export class LuaHost {
      *
      * @param id script id
      */
-    async unload(id: string): Promise<void> {
-        const old = this.scripts.get(id);
-        if (old) {
-            this.scripts.delete(id);
-            await old.stop();
-        }
+    unload(id: string): Promise<void> {
+        return this.serial(id, () => this.stopOne(id));
     }
 
     /** Every pattern any running script listens to */
@@ -1063,6 +1198,7 @@ export class LuaHost {
 
     /** Stop every script */
     async stopAll(): Promise<void> {
+        await Promise.all([...this.queue.values()]);
         for (const id of [...this.scripts.keys()]) {
             await this.unload(id);
         }

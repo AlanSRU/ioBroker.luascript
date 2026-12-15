@@ -73,5 +73,7 @@
     "Undo": "Anulować",
     "Which engine runs this script": "Który silnik obsługuje ten skrypt",
     "no instance": "żaden przykład",
-    "no luascript instance": "brak instancji luascript"
+    "no luascript instance": "brak instancji luascript",
+    "\"%s\" is a script, not a folder.": "„%s” to skrypt, a nie folder.",
+    "There are scripts below that name.": "Pod tą nazwą są już skrypty."
 }

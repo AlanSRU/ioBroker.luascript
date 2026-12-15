@@ -73,5 +73,7 @@
     "Undo": "Rückgängig",
     "Which engine runs this script": "Welche Engine dieses Skript ausführt",
     "no instance": "keine Instanz",
-    "no luascript instance": "keine luascript-Instanz"
+    "no luascript instance": "keine luascript-Instanz",
+    "\"%s\" is a script, not a folder.": "„%s“ ist ein Skript, kein Ordner.",
+    "There are scripts below that name.": "Unter diesem Namen gibt es bereits Skripte."
 }

@@ -73,5 +73,7 @@
     "Undo": "撤消",
     "Which engine runs this script": "哪个引擎运行这个脚本",
     "no instance": "没有实例",
-    "no luascript instance": "没有 luascript 实例"
+    "no luascript instance": "没有 luascript 实例",
+    "\"%s\" is a script, not a folder.": "“%s”是脚本，不是文件夹。",
+    "There are scripts below that name.": "该名称下已有脚本。"
 }

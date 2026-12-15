@@ -33,6 +33,8 @@ class Luascript extends utils.Adapter {
     private readonly lastStates = new Map<string, ioBroker.State | null | undefined>();
     /** Credential name -> decrypted fields, or null when scripts may not read them */
     private secrets: Map<string, Record<string, unknown>> | null = null;
+    /** Set by onUnload; onReady checks it after each wait so a stop during start-up leaves nothing running */
+    private stopping = false;
 
     public constructor(options: Partial<utils.AdapterOptions> = {}) {
         super({ ...options, name: 'luascript' });
@@ -70,6 +72,9 @@ class Luascript extends utils.Adapter {
         this.info = info;
         await info.load();
         await this.subscribeForeignObjectsAsync('enum.*');
+        if (this.stopping) {
+            return;
+        }
         if (this.config.enableSecrets === true) {
             await this.loadSecrets();
             await this.subscribeForeignObjectsAsync(`${CREDENTIALS}*`);
@@ -89,6 +94,8 @@ class Luascript extends utils.Adapter {
                     if (await this.getForeignObjectAsync(id)) {
                         return false; // never change what exists
                     }
+                    // the id is below this instance or 0_userdata.0 (checked by the engine): two root segments
+                    await this.ensureFolders(id, 2);
                     await this.setForeignObjectNotExistsAsync(id, {
                         type: 'state',
                         common: common as unknown as ioBroker.StateCommon,
@@ -115,13 +122,45 @@ class Luascript extends utils.Adapter {
             },
             limits,
         );
+        if (this.stopping) {
+            this.luaHost = null;
+            return;
+        }
         await this.subscribeForeignObjectsAsync(`${PREFIX}*`);
         const view = await this.getObjectViewAsync('system', 'script', { startkey: PREFIX, endkey: `${PREFIX}香` });
         for (const row of view.rows) {
             await this.apply(row.id, row.value);
         }
+        if (!this.luaHost) {
+            return; // stopped while the scripts were starting; onUnload stops them
+        }
         await this.syncSubscriptions();
         this.log.info(`${this.luaHost.running().length} Lua script(s) running`);
+    }
+
+    /**
+     * Create a folder for every missing parent of `id` below its first `root` segments, so no state hangs
+     * below nothing. Refuses when a parent is a state: a state cannot hold another one.
+     *
+     * @param id full object id
+     * @param root how many leading segments are the root (e.g. 2 for luascript.0 or 0_userdata.0)
+     */
+    private async ensureFolders(id: string, root: number): Promise<void> {
+        const parts = id.split('.');
+        for (let i = root + 1; i < parts.length; i++) {
+            const parent = parts.slice(0, i).join('.');
+            const obj = await this.getForeignObjectAsync(parent);
+            if (obj?.type === 'state') {
+                throw new Error(`"${parent}" is a state, so it cannot hold "${id}"`);
+            }
+            if (!obj) {
+                await this.setForeignObjectNotExistsAsync(parent, {
+                    type: 'folder',
+                    common: { name: parts[i - 1] },
+                    native: {},
+                });
+            }
+        }
     }
 
     /** The central credential store, decrypted, as the scripts' SECRETS (only when switched on) */
@@ -174,10 +213,11 @@ class Luascript extends utils.Adapter {
         } else {
             await this.luaHost.unload(id);
             if (!this.isMine(obj)) {
-                // deleted, or handed to another engine: its problem state goes too
-                await this.delObjectAsync(this.problemId(id)).catch(() => {});
+                // deleted, or handed to another engine: its problem state goes too, unless someone set up
+                // history or similar on it (a rename in the tab is a delete plus a new object)
+                await this.deleteProblem(id);
             } else {
-                await this.setProblem(id, null);
+                await this.setProblem(id, null).catch(e => this.log.warn(`scriptProblem ${id}: ${message(e)}`));
             }
         }
     }
@@ -191,9 +231,25 @@ class Luascript extends utils.Adapter {
         return `scriptProblem.${scriptId.substring(PREFIX.length)}`;
     }
 
+    private async deleteProblem(scriptId: string): Promise<void> {
+        const id = `${this.namespace}.${this.problemId(scriptId)}`;
+        const obj = await this.getForeignObjectAsync(id);
+        if (!obj) {
+            return;
+        }
+        if (obj.common?.custom && Object.keys(obj.common.custom).length) {
+            this.log.warn(`kept ${id}: it has custom settings (history, ...); delete it by hand if no longer needed`);
+            return;
+        }
+        await this.delForeignObjectAsync(id).catch(() => {});
+    }
+
     private async setProblem(scriptId: string, reason: string | null): Promise<void> {
         const id = this.problemId(scriptId);
-        await this.setObjectNotExistsAsync(id, {
+        // the folder scriptProblem comes from instanceObjects; a script in a folder needs folders below it
+        await this.ensureFolders(`${this.namespace}.${id}`, 3);
+        // extendObject, not setObjectNotExists: an object from an older version gets the current metadata
+        await this.extendObject(id, {
             type: 'state',
             common: {
                 name: `${scriptId.substring(PREFIX.length)}: stopped by a problem`,
@@ -324,6 +380,7 @@ class Luascript extends utils.Adapter {
     }
 
     private onUnload(callback: () => void): void {
+        this.stopping = true;
         const host = this.luaHost;
         this.luaHost = null;
         this.secrets = null;
