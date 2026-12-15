@@ -1,7 +1,7 @@
 {
     "common": {
         "name": "luascript",
-        "version": "0.0.5",
+        "version": "0.0.6",
         "title": "Lua scripts (spike)",
         "titleLang": {
             "en": "Lua scripts (spike)"
@@ -27,11 +27,14 @@
         "dataSource": "none",
         "dependencies": [
             {
-                "js-controller": ">=6.0.11"
+                "js-controller": ">=7.2.2"
             }
         ],
         "tier": 3,
         "news": {
+            "0.0.6": {
+                "en": "get_object, create_state, get_astro; SECRETS from the credential store (off by default). Needs js-controller 7.2.2"
+            },
             "0.0.5": {
                 "en": "Event has name, channel, device and enums; enum triggers; astro schedules"
             },
@@ -63,7 +66,8 @@
     },
     "native": {
         "cpuMs": 200,
-        "memoryMB": 8
+        "memoryMB": 8,
+        "enableSecrets": false
     },
     "objects": [],
     "instanceObjects": []

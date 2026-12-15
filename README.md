@@ -51,13 +51,20 @@ The API so far:
 - `set_timeout(fn, ms)`, `set_interval(fn, ms)` (at least 100 ms), `clear_timer(id)`: up to 1000 per script,
   stopped with the script
 - `send_to(instance, command, message)`: fire-and-forget
+- `get_object(id)`: `{type, common}` or nil; no `native`, and `system.*` is refused
+- `create_state(id, initial, common)`: below `0_userdata.0` or the running instance (`luascript.N`) only;
+  a bare name goes below the instance; returns false and changes nothing if it exists
+- `get_astro(name, shift)`: today's sun time in seconds, to compare with `os.time()`
+- `SECRETS.Name.field`: the central credential store, decrypted, read-only. **Off by default** (the
+  javascript and python engines default to on), switched on per instance
 - `schedule(cron, fn)`: 5 fields, or 6 with seconds first ([croner](https://github.com/hexagon/croner))
 - `get_state(id)`: returns `{val, ack, ts, ...}` or `nil`; reads the database, so it waits
 - `set_state(id, val, ack)`
 - `log.info/warn/error/debug`, `on_stop(fn)`
 
 Scripts are ordinary script objects, routed by `common.engine` the same way `javascript` and
-`python` scripts are:
+`python` scripts are. Several instances can run side by side, each with its own limits and its own
+scripts (those whose `common.engine` names it):
 
 ```json
 {
@@ -74,7 +81,7 @@ Scripts are ordinary script objects, routed by `common.engine` the same way `jav
 
 ## Script status
 
-Each script gets a boolean state `luascript.0.scriptProblem.<name>`. It is `true` while the script
+Each script gets a boolean state `luascript.<instance>.scriptProblem.<name>`. It is `true` while the script
 is stopped because it failed to start, threw at the top level or exceeded a limit, and `false` once it
 runs again. The script object itself stays enabled.
 

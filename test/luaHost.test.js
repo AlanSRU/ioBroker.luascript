@@ -7,7 +7,8 @@ const SunCalc = require('suncalc2');
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-function makeHost(limits, { states = {}, getDelayMs = 0, objects = {}, location, timers } = {}) {
+function makeHost(limits, { states = {}, getDelayMs = 0, objects = {}, location, timers, secrets = null } = {}) {
+    const created = [];
     const info = new ObjectInfo({
         getObject: async (id) => objects[id] ?? null,
         getEnums: async () => Object.fromEntries(Object.entries(objects).filter(([id]) => id.startsWith('enum.'))),
@@ -23,6 +24,17 @@ function makeHost(limits, { states = {}, getDelayMs = 0, objects = {}, location,
             timers: timers || { setTimeout, clearTimeout, setInterval, clearInterval },
             info,
             location: () => location,
+            namespace: 'luascript.0',
+            getObject: async (id) => objects[id] ?? null,
+            createState: async (id, common, initial) => {
+                if (objects[id]) {
+                    return false;
+                }
+                objects[id] = { type: 'state', common };
+                created.push({ id, common, initial });
+                return true;
+            },
+            secrets: () => secrets,
             getState: async (id) => {
                 await sleep(getDelayMs);
                 return states[id] ?? null;
@@ -32,7 +44,7 @@ function makeHost(limits, { states = {}, getDelayMs = 0, objects = {}, location,
         },
         limits,
     );
-    return { host, writes, logs, problems, sends, info };
+    return { host, writes, logs, problems, sends, info, created };
 }
 
 const DOUBLE = `
@@ -429,4 +441,91 @@ test('astro schedules: armed for the next event, re-armed after it runs, refused
     assert.equal(await bare.host.load('s.a3', `schedule({ astro = "sunset" }, function() end)`), false);
     assert.ok(bare.logs.some((l) => l.includes('need latitude and longitude')));
     await bare.host.stopAll();
+});
+
+test('get_object reads type and common; system objects are refused', async () => {
+    const { host, writes, logs } = makeHost(undefined, { objects: TREE });
+    await host.load(
+        's.obj',
+        `local o = get_object("hm.0.dev1.ch1.level")
+         set_state("t.0.o", o.type .. "|" .. o.common.role .. "|" .. tostring(o.native))
+         set_state("t.0.none", tostring(get_object("hm.0.nothing")))`,
+    );
+    assert.deepEqual(writes.map((w) => w.val), ['state|level.dimmer|nil', 'nil']);
+    assert.equal(await host.load('s.sys', `get_object("system.user.admin")`), false);
+    assert.ok(logs.some((l) => l.includes('system objects are not readable')));
+    await host.stopAll();
+});
+
+test('create_state: below this instance or 0_userdata.0 only, never changes what exists', async () => {
+    const objects = { 'luascript.0.exists': { type: 'state', common: { name: 'old' } } };
+    const { host, writes, logs, created } = makeHost(undefined, { objects });
+    await host.load(
+        's.create',
+        `set_state("t.0.a", tostring(create_state("counter", 0)))
+         set_state("t.0.b", tostring(create_state("0_userdata.0.lamp", false, { role = "switch", name = "Lamp" })))
+         set_state("t.0.c", tostring(create_state("exists", 5)))`,
+    );
+    assert.deepEqual(writes.map((w) => w.val), ['true', 'true', 'false']);
+    assert.deepEqual(created[0], {
+        id: 'luascript.0.counter',
+        common: { type: 'number', name: 'counter', role: 'state', read: true, write: true },
+        initial: 0,
+    });
+    assert.deepEqual(created[1].common, { role: 'switch', name: 'Lamp', type: 'boolean', read: true, write: true });
+    assert.equal(objects['luascript.0.exists'].common.name, 'old');
+
+    assert.equal(await host.load('s.c2', `create_state("hm.0.foo", 1)`), false);
+    assert.ok(logs.some((l) => l.includes('only below 0_userdata.0 or luascript.0')));
+    assert.equal(await host.load('s.c3', `create_state("x", 1, { colour = "red" })`), false);
+    assert.ok(logs.some((l) => l.includes('unknown common key "colour"')));
+    assert.equal(await host.load('s.c4', `create_state("a..b", 1)`), false);
+    assert.ok(logs.some((l) => l.includes('is not a valid state id')));
+    await host.stopAll();
+});
+
+test('get_astro gives today in seconds, shifted; refused without a location', async () => {
+    const location = { latitude: 55.95, longitude: -3.19 };
+    const { host, writes } = makeHost(undefined, { location });
+    await host.load(
+        's.sun',
+        `set_state("t.0.sunset", get_astro("sunset"))
+         set_state("t.0.later", get_astro("sunset", 30) - get_astro("sunset"))
+         set_state("t.0.after", os.time() > get_astro("solarNoon"))`,
+    );
+    const noon = new Date();
+    noon.setHours(12, 0, 0, 0);
+    const sunset = Math.round(SunCalc.getTimes(noon, 55.95, -3.19).sunset.getTime() / 1000);
+    assert.equal(writes[0].val, sunset);
+    assert.equal(writes[1].val, 1800);
+    assert.equal(typeof writes[2].val, 'boolean');
+    await host.stopAll();
+    const bare = makeHost();
+    assert.equal(await bare.host.load('s.sun2', `get_astro("sunset")`), false);
+    assert.ok(bare.logs.some((l) => l.includes('get_astro: astro times need latitude')));
+});
+
+test('SECRETS: off by default, read-only, a missing name or field is an error', async () => {
+    const off = makeHost();
+    assert.equal(await off.host.load('s.s0', `local x = SECRETS.Camera.password`), false);
+    assert.ok(off.logs.some((l) => l.includes('switched off in the instance settings')));
+
+    const secrets = new Map([['Camera', { login: 'cam', password: 'pw1' }], ['Mail', { key: 'k' }]]);
+    const { host, writes, logs } = makeHost(undefined, { secrets });
+    await host.load('s.s1', `set_state("t.0.s", SECRETS.Camera.login .. ":" .. SECRETS.Camera.password)`);
+    assert.equal(writes[0].val, 'cam:pw1');
+    secrets.set('Camera', { login: 'cam', password: 'pw2' }); // edited in admin: no restart needed
+    await host.load('s.s1', `set_state("t.0.s", SECRETS.Camera.password)`);
+    assert.equal(writes[1].val, 'pw2');
+
+    for (const [src, msg] of [
+        [`local x = SECRETS.Camra.login`, 'no credential named "Camra" (available: Camera, Mail)'],
+        [`local x = SECRETS.Camera.pasword`, 'has no field "pasword"'],
+        [`SECRETS.Camera.password = "x"`, 'SECRETS is read-only'],
+        [`SECRETS.New = {}`, 'SECRETS is read-only'],
+    ]) {
+        assert.equal(await host.load('s.bad', src), false, src);
+        assert.ok(logs.some((l) => l.includes(msg)), `${src}: ${msg}`);
+    }
+    await host.stopAll();
 });

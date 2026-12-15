@@ -2,7 +2,7 @@
 
 Each script runs in its own Lua 5.4 sandbox with a CPU budget and a memory cap (set in the instance
 settings). A script that exceeds a limit is stopped; the other scripts carry on. Its
-`luascript.0.scriptProblem.<name>` state then says `true` until it runs again.
+`luascript.<instance>.scriptProblem.<name>` state then says `true` until it runs again.
 
 ## Reacting to state changes
 
@@ -90,6 +90,17 @@ by that many minutes (negative: earlier). The times come from the latitude and l
 ioBroker system settings; without them the script does not start. On days when an event does not
 happen (far north in summer), that day is skipped.
 
+`get_astro(name, shift)` gives today's time of the event in seconds, like `os.time()`, so a handler
+can check whether it is dark:
+
+```lua
+if os.time() > get_astro("sunset") or os.time() < get_astro("sunrise") then
+    set_state("0_userdata.0.porch", true)
+end
+```
+
+It returns `nil` on a day the event does not happen.
+
 ## Reading and writing states
 
 ```lua
@@ -105,6 +116,30 @@ end
   to report a value.
 
 The `{}` button in the toolbar opens the state picker and inserts the id at the caret.
+
+### Objects
+
+```lua
+local o = get_object("hue.0.lamp.level")
+log.info(o.common.name .. " in " .. (o.common.unit or ""))
+```
+
+`get_object(id)` returns the object's `type` and `common`, or `nil`. `native` is left out, and
+`system.*` objects cannot be read (user objects there hold password hashes).
+
+### Creating states
+
+```lua
+create_state("visitors", 0)                                       -- luascript.0.visitors on instance 0
+create_state("0_userdata.0.hall.mode", "off", { role = "text", name = "Hall mode" })
+```
+
+`create_state(id, initial, common)` creates a state below `0_userdata.0` or below this instance; a
+bare name goes below this instance. It returns `true` when it created the state and `false` when it
+already existed, in which case nothing is changed, so it is safe to run on every start. The initial
+value is written with `ack = true`. `type` is taken from the initial value unless `common` says
+otherwise; `common` may also set `name`, `role`, `unit`, `min`, `max`, `step`, `states`, `desc`, `def`,
+`read` and `write`.
 
 ## Timers
 
@@ -136,6 +171,19 @@ send_to("telegram.0", "send", { text = "Door open" })
 ```
 
 `send_to(instance, command, message)` sends a message and does not wait for an answer.
+
+## Credentials
+
+```lua
+send_to("mail.0", "send", { to = "ops@example.com", pass = SECRETS.MailAccount.password })
+```
+
+`SECRETS.Name.field` reads the central credential store (admin: Basic settings → Credentials), with
+the encrypted fields decrypted. A credential edited in admin is seen at once, without a restart.
+`SECRETS` is read-only, and a name or field that does not exist is an error.
+
+Reading credentials is **off by default**: tick "Allow scripts to read the credentials" in the
+instance settings. With it off, every script can still run; only reading `SECRETS` fails.
 
 ## Logging
 

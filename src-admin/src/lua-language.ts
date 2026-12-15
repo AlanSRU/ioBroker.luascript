@@ -131,6 +131,32 @@ const GLOBALS: Entry[] = [
         doc: 'Read a state from the database. Waiting does not count against the CPU budget.',
     },
     {
+        name: 'get_object',
+        callable: true,
+        detail: '(id) -> { type, common } | nil',
+        doc: 'Read an object: its type and common part (name, role, unit, ...). `system.*` objects are not readable.',
+    },
+    {
+        name: 'create_state',
+        callable: true,
+        detail: '(id, initial, common?) -> created',
+        doc: 'Create a state below `0_userdata.0` or this instance (a bare name goes below this instance). Does nothing and returns false if it exists. `common` may set name, type, role, unit, min, max, step, states, desc, def, read, write.',
+        snippet: 'create_state("${1:name}", ${2:0}, { role = "${3:value}" })',
+    },
+    {
+        name: 'get_astro',
+        callable: true,
+        detail: '(name, shift?) -> seconds | nil',
+        doc: 'Today\'s time of a sun event in seconds (like `os.time()`), shifted by minutes. `os.time() > get_astro("sunset")` is true after sunset.',
+        snippet: 'get_astro("${1|sunset,sunrise,dusk,dawn,goldenHour,goldenHourEnd,sunriseEnd,sunsetStart,solarNoon,night,nightEnd,nauticalDawn,nauticalDusk,nadir|}")',
+    },
+    {
+        name: 'SECRETS',
+        callable: false,
+        detail: 'SECRETS.Name.field',
+        doc: 'Credentials from the central store (Basic settings → Credentials), decrypted. Read-only. Switched off unless "Allow scripts to read the credentials" is ticked in the instance settings.',
+    },
+    {
         name: 'set_state',
         callable: true,
         detail: '(id, val, ack)',

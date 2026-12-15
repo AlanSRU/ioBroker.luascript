@@ -8,6 +8,7 @@ const { LuaHost } = require('./lib/luaHost');
 const { ObjectInfo } = require('./lib/objectInfo');
 
 const PREFIX = 'script.lua.';
+const CREDENTIALS = 'system.credentials.';
 
 /** A number from the settings, kept within [min, max]; the default when it isn't a number */
 function clamp(value, min, max, def) {
@@ -21,6 +22,7 @@ class LuaScript extends utils.Adapter {
         this.host = null;
         this.subscribed = new Set();
         this.lastStates = new Map();
+        this.secrets = null; // name -> decrypted fields, or null when scripts may not read them
         this.on('ready', this.onReady.bind(this));
         this.on('stateChange', this.onStateChange.bind(this));
         this.on('objectChange', this.onObjectChange.bind(this));
@@ -51,6 +53,10 @@ class LuaScript extends utils.Adapter {
         );
         await this.info.load();
         await this.subscribeForeignObjectsAsync('enum.*');
+        if (this.config.enableSecrets === true) {
+            await this.loadSecrets();
+            await this.subscribeForeignObjectsAsync(`${CREDENTIALS}*`);
+        }
         this.host = new LuaHost(
             {
                 setState: (id, val, ack) => {
@@ -58,6 +64,19 @@ class LuaScript extends utils.Adapter {
                 },
                 getState: (id) => this.getForeignStateAsync(id),
                 info: this.info,
+                namespace: this.namespace,
+                getObject: (id) => this.getForeignObjectAsync(id),
+                createState: async (id, common, initial) => {
+                    if (await this.getForeignObjectAsync(id)) {
+                        return false; // never change what exists
+                    }
+                    await this.setForeignObjectNotExistsAsync(id, { type: 'state', common, native: {} });
+                    if (initial !== undefined) {
+                        await this.setForeignStateAsync(id, initial, true);
+                    }
+                    return true;
+                },
+                secrets: () => this.secrets,
                 location: () => location,
                 log: (level, msg) => this.log[level](msg),
                 sendTo: (instance, command, message) => this.sendTo(instance, command, message),
@@ -80,6 +99,28 @@ class LuaScript extends utils.Adapter {
         }
         await this.syncSubscriptions();
         this.log.info(`${this.host.running().length} Lua script(s) running`);
+    }
+
+    /** The central credential store, decrypted, as the scripts' SECRETS (only when switched on) */
+    async loadSecrets() {
+        this.secrets = new Map();
+        try {
+            for (const entry of await utils.Credentials.listCredentials(this)) {
+                await this.updateSecret(entry.id);
+            }
+            this.log.info(`${this.secrets.size} credential(s) readable by scripts as SECRETS`);
+        } catch (e) {
+            this.log.warn(`cannot read the credentials: ${e.message}`);
+        }
+    }
+
+    async updateSecret(id) {
+        const name = id.substring(CREDENTIALS.length);
+        try {
+            this.secrets.set(name, Object.freeze({ ...(await utils.Credentials.getCredentials(this, id)).values }));
+        } catch {
+            this.secrets.delete(name); // deleted, or unreadable
+        }
     }
 
     /** Is this script object ours to run? */
@@ -130,6 +171,10 @@ class LuaScript extends utils.Adapter {
 
     async onObjectChange(id, obj) {
         if (!this.host) {
+            return;
+        }
+        if (id.startsWith(CREDENTIALS) && this.secrets) {
+            await this.updateSecret(id);
             return;
         }
         if (id.startsWith('enum.')) {
@@ -225,6 +270,7 @@ class LuaScript extends utils.Adapter {
     onUnload(callback) {
         const host = this.host;
         this.host = null;
+        this.secrets = null;
         Promise.resolve(host?.stopAll())
             .catch(() => {})
             .finally(() => callback());

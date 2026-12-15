@@ -26,6 +26,16 @@
             "min": 1,
             "max": 256,
             "label": "Memory per script (MB)"
+        },
+        "enableSecrets": {
+            "type": "checkbox",
+            "newLine": true,
+            "sm": 12,
+            "md": 6,
+            "lg": 4,
+            "default": false,
+            "label": "Allow scripts to read the credentials",
+            "help": "Off by default: scripts then cannot read the central credential store. On: SECRETS.Name.field gives the decrypted value."
         }
     }
 }
