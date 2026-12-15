@@ -1,0 +1,8 @@
+{
+    "Allow scripts to read the credentials": "Zezwalaj skryptom na odczytywanie poświadczeń",
+    "CPU time per run (ms)": "Czas procesora na uruchomienie (ms)",
+    "Every script runs in its own Lua state. A script that exceeds either limit is stopped, and its scriptProblem state is set.": "Każdy skrypt działa w swoim własnym stanie Lua. Skrypt przekraczający którykolwiek z limitów jest zatrzymywany i ustawiany jest jego stan scriptProblem.",
+    "How long a handler, schedule or script body may run before it is stopped. Waiting for get_state() is not counted.": "Jak długo może działać procedura obsługi, harmonogram lub treść skryptu, zanim zostanie zatrzymana. Oczekiwanie na get_state() nie jest liczone.",
+    "Memory per script (MB)": "Pamięć na skrypt (MB)",
+    "Off by default: scripts then cannot read the central credential store. On: SECRETS.Name.field gives the decrypted value.": "Domyślnie wyłączone: skrypty nie mogą wówczas odczytać centralnego magazynu danych uwierzytelniających. Włącz: Pole SECRETS.Name. podaje odszyfrowaną wartość."
+}

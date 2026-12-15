@@ -1,6 +1,5 @@
-'use strict';
 /**
- * Spike: one sandboxed Lua 5.4 state per script (wasmoon), no ioBroker dependency.
+ * One sandboxed Lua 5.4 state per script (wasmoon), with no ioBroker dependency.
  *
  *  - CPU: every stretch of Lua execution gets its own budget (instruction-count hook). Time a handler
  *    spends waiting for get_state() is not counted, so a slow database cannot kill a script.
@@ -9,12 +8,23 @@
  *
  * Handlers run as Lua coroutines, which is what lets them wait for a JS promise (get_state).
  */
-const { LuaFactory, LuaReturn, LUA_REGISTRYINDEX } = require('wasmoon');
-const { Cron } = require('croner');
-const SunCalc = require('suncalc2');
-const { ObjectInfo } = require('./objectInfo');
+import { Cron } from 'croner';
+import * as SunCalc from 'suncalc2';
+import { LUA_REGISTRYINDEX, LuaFactory, LuaReturn } from 'wasmoon';
+import type { LuaEngine, LuaThread as Thread } from 'wasmoon';
+import { ObjectInfo, type StateInfo } from './objectInfo';
 
-const DEFAULTS = { cpuMs: 200, memoryBytes: 8 * 1024 * 1024, wallMs: 60_000 };
+/** Resource limits per script */
+export interface Limits {
+    /** CPU time for one stretch of Lua execution */
+    cpuMs: number;
+    /** Memory of one Lua state */
+    memoryBytes: number;
+    /** Wall time of one handler run, waits included */
+    wallMs: number;
+}
+
+const DEFAULTS: Limits = { cpuMs: 200, memoryBytes: 8 * 1024 * 1024, wallMs: 60_000 };
 /** Active timers per script, so a script cannot pile up host resources */
 const MAX_TIMERS = 1000;
 /** A shorter interval would mostly measure the engine, not do anything useful */
@@ -22,22 +32,72 @@ const MIN_INTERVAL_MS = 100;
 /** Largest delay a JS timer takes (about 24.8 days) */
 const MAX_DELAY_MS = 2 ** 31 - 1;
 
-/** ioBroker id glob ("hue.0.*") -> RegExp; `*` is the only wildcard */
-function globToRegExp(pattern) {
-    return new RegExp(`^${pattern.split('*').map((p) => p.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`);
+/** Opaque timer handle of whatever timer functions the host passes in */
+type TimerHandle = unknown;
+
+/** Timer functions; the adapter passes its own, which it clears on unload */
+export interface HostTimers {
+    /** Run fn once after ms */
+    setTimeout: (fn: () => void, ms: number) => TimerHandle;
+    /** Cancel a setTimeout */
+    clearTimeout: (handle: TimerHandle) => void;
+    /** Run fn every ms */
+    setInterval: (fn: () => void, ms: number) => TimerHandle;
+    /** Cancel a setInterval */
+    clearInterval: (handle: TimerHandle) => void;
+}
+
+/** A state as scripts see it (the parts of ioBroker.State a condition may test) */
+type StateLike = Record<string, unknown> | null | undefined;
+
+/** What the engine needs from its host */
+export interface HostApi {
+    /** Write a state (fire-and-forget) */
+    setState: (id: string, val: unknown, ack: boolean) => void;
+    /** Read a state from the database */
+    getState: (id: string) => Promise<unknown>;
+    /** Write to the instance log */
+    log: (level: 'info' | 'warn' | 'error' | 'debug', msg: string) => void;
+    /** A script stopped by a problem (reason), or running again (null) */
+    problem: (id: string, reason: string | null) => void;
+    /** Send a message to another instance, without waiting for a reply */
+    sendTo: (instance: string, command: string, message: unknown) => void;
+    /** Names, channels, devices and enums of states */
+    info: ObjectInfo;
+    /** System location for astro times */
+    location?: () => { latitude: number; longitude: number } | undefined;
+    /** This instance, e.g. luascript.0 */
+    namespace: string;
+    /** Read an object */
+    getObject: (id: string) => Promise<{ type?: string; common?: unknown } | null | undefined>;
+    /** Create a state if it does not exist; resolves to whether it was created */
+    createState: (id: string, common: Record<string, unknown>, initial: unknown) => Promise<boolean>;
+    /** Credential name -> decrypted fields, or null when scripts may not read them */
+    secrets: () => Map<string, Record<string, unknown>> | null;
+    /** Timers that the host clears when it stops */
+    timers: HostTimers;
 }
 
 /**
- * Copy into plain data so nothing JS-side (prototypes, functions) is reachable from Lua.
- * Nulls are dropped: wasmoon's table conversion (enableProxy: false) crashes on a null value
- * ("reading 'then'"), and in Lua a missing key and nil are the same thing anyway.
+ * ioBroker id glob ("hue.0.*") -> RegExp; `*` is the only wildcard
+ *
+ * @param pattern the glob
  */
-function plain(value) {
-    return value == null ? undefined : dropNulls(JSON.parse(JSON.stringify(value)));
+export function globToRegExp(pattern: string): RegExp {
+    return new RegExp(
+        `^${pattern
+            .split('*')
+            .map(p => p.replace(/[.+?^${}()|[\]\\]/g, '\\$&'))
+            .join('.*')}$`,
+    );
 }
 
-/** null -> undefined everywhere: a key disappears, a list entry becomes a hole (nil in Lua) */
-function dropNulls(v) {
+/**
+ * null -> undefined everywhere: a key disappears, a list entry becomes a hole (nil in Lua)
+ *
+ * @param v any JSON value
+ */
+function dropNulls(v: unknown): unknown {
     if (v === null) {
         return undefined;
     }
@@ -45,8 +105,8 @@ function dropNulls(v) {
         return v.map(dropNulls);
     }
     if (typeof v === 'object') {
-        const out = {};
-        for (const [k, x] of Object.entries(v)) {
+        const out: Record<string, unknown> = {};
+        for (const [k, x] of Object.entries(v as Record<string, unknown>)) {
             if (x !== null) {
                 out[k] = dropNulls(x);
             }
@@ -56,27 +116,51 @@ function dropNulls(v) {
     return v;
 }
 
+/**
+ * Copy into plain data so nothing JS-side (prototypes, functions) is reachable from Lua.
+ * Nulls are dropped: wasmoon's table conversion (enableProxy: false) crashes on a null value
+ * ("reading 'then'"), and in Lua a missing key and nil are the same thing anyway.
+ *
+ * @param value any value
+ */
+function plain(value: unknown): unknown {
+    return value == null ? undefined : dropNulls(JSON.parse(JSON.stringify(value)));
+}
+
 // on({...}) conditions: a field, optionally with a comparison suffix. The fields are those of a state
 // and of the state before the change; names follow the python engine (snake_case).
 const COND_FIELDS = ['val', 'ack', 'q', 'from', 'ts', 'lc'];
-const COND_OPS = { '': 'eq', _ne: 'ne', _gt: 'gt', _ge: 'ge', _lt: 'lt', _le: 'le' };
+type Op = 'eq' | 'ne' | 'gt' | 'ge' | 'lt' | 'le';
+const COND_OPS: Record<string, Op> = { '': 'eq', _ne: 'ne', _gt: 'gt', _ge: 'ge', _lt: 'lt', _le: 'le' };
 const CHANGE_VALUES = ['ne', 'eq', 'gt', 'ge', 'lt', 'le', 'any'];
 // conditions on what the state is rather than its value: equal (a list = any of) or _ne
 const INFO_FIELDS = ['name', 'channel_id', 'channel_name', 'device_id', 'device_name'];
 // membership: the state (or a parent) is in one of these enums
-const ENUM_FIELDS = { enum_id: 'ids', enum_name: 'names' };
+const ENUM_FIELDS: Record<string, 'ids' | 'names'> = { enum_id: 'ids', enum_name: 'names' };
 /** Times suncalc2 knows, as the javascript adapter offers them */
 const ASTRO = [
-    'sunrise', 'sunriseEnd', 'goldenHourEnd', 'solarNoon', 'goldenHour', 'sunsetStart', 'sunset',
-    'dusk', 'nauticalDusk', 'night', 'nadir', 'nightEnd', 'nauticalDawn', 'dawn',
+    'sunrise',
+    'sunriseEnd',
+    'goldenHourEnd',
+    'solarNoon',
+    'goldenHour',
+    'sunsetStart',
+    'sunset',
+    'dusk',
+    'nauticalDusk',
+    'night',
+    'nadir',
+    'nightEnd',
+    'nauticalDawn',
+    'dawn',
 ];
 
-function compare(op, a, b) {
+function compare(op: Op, a: any, b: any): boolean {
     switch (op) {
         case 'eq':
-            return Array.isArray(b) ? b.some((x) => x === a) : a === b;
+            return Array.isArray(b) ? b.some(x => x === a) : a === b;
         case 'ne':
-            return Array.isArray(b) ? !b.some((x) => x === a) : a !== b;
+            return Array.isArray(b) ? !b.some(x => x === a) : a !== b;
         case 'gt':
             return a > b;
         case 'ge':
@@ -89,61 +173,82 @@ function compare(op, a, b) {
     return false;
 }
 
-/** snake_case spelling for a name written the javascript way, for the error message */
-function snake(name) {
-    return name.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`);
+/**
+ * snake_case spelling for a name written the javascript way, for the error message
+ *
+ * @param name a camelCase name
+ */
+function snake(name: string): string {
+    return name.replace(/[A-Z]/g, c => `_${c.toLowerCase()}`);
+}
+
+interface Trigger {
+    /** Subscription patterns, or null for an enum-only trigger */
+    patterns: string[] | null;
+    res: RegExp[] | null;
+    enumSel: { ids?: string[]; names?: string[] } | null;
+    test: (state: StateLike, old: StateLike) => boolean;
+    infoTest: ((info: StateInfo) => boolean) | null;
+}
+
+interface RegisteredTrigger extends Trigger {
+    idx: number;
+    enumIds?: string[];
 }
 
 /**
  * Turn the first argument of on() into patterns plus a test. A string fires on every write; a table
  * carries `id` (a pattern or a list of them) and conditions. Unknown names are refused here, at load,
  * rather than becoming a trigger that silently fires on everything.
- * @returns {{patterns: string[], res: RegExp[], test: (state: object|null, old: object|null) => boolean}}
+ *
+ * @param spec what the script passed
  */
-function compileTrigger(spec) {
+function compileTrigger(spec: unknown): Trigger {
     if (typeof spec === 'string') {
-        return { patterns: [spec], res: [globToRegExp(spec)], test: () => true };
+        return { patterns: [spec], res: [globToRegExp(spec)], enumSel: null, test: () => true, infoTest: null };
     }
     if (!spec || typeof spec !== 'object') {
         throw new Error('on: the first argument must be a pattern or a table with id');
     }
-    const list = (v) => (Array.isArray(v) ? v : [v]);
-    const enumSel = {};
+    const s = spec as Record<string, unknown>;
+    const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : [v]);
+    const enumSel: { ids?: string[]; names?: string[] } = {};
     for (const [key, part] of Object.entries(ENUM_FIELDS)) {
-        if (spec[key] != null) {
-            const v = list(spec[key]);
-            if (!v.length || v.some((x) => typeof x !== 'string' || !x)) {
+        if (s[key] != null) {
+            const v = list(s[key]);
+            if (!v.length || v.some(x => typeof x !== 'string' || !x)) {
                 throw new Error(`on: ${key} must be a text or a list of texts`);
             }
-            enumSel[part] = v;
+            enumSel[part] = v as string[];
         }
     }
     const hasEnum = Object.keys(enumSel).length > 0;
-    let ids = null;
-    if (spec.id != null || !hasEnum) {
-        ids = list(spec.id);
-        if (!ids.length || ids.some((p) => typeof p !== 'string' || !p)) {
+    let ids: string[] | null = null;
+    if (s.id != null || !hasEnum) {
+        const l = list(s.id);
+        if (!l.length || l.some(p => typeof p !== 'string' || !p)) {
             throw new Error('on: id must be a pattern or a list of patterns (or give enum_id / enum_name)');
         }
+        ids = l as string[];
     }
-    const checks = [];
-    const infoChecks = [];
-    for (const [key, want] of Object.entries(spec)) {
+    const checks: ((st: StateLike, o: StateLike) => boolean)[] = [];
+    const infoChecks: ((info: StateInfo) => boolean)[] = [];
+    for (const [key, want] of Object.entries(s)) {
         if (key === 'id' || key in ENUM_FIELDS) {
             continue;
         }
         const base = key.endsWith('_ne') ? key.slice(0, -3) : key;
         if (INFO_FIELDS.includes(base)) {
-            const op = base === key ? 'eq' : 'ne';
-            infoChecks.push((info) => compare(op, info[base], want));
+            const op: Op = base === key ? 'eq' : 'ne';
+            infoChecks.push(info => compare(op, info[base as keyof StateInfo], want));
             continue;
         }
         if (key === 'change') {
-            if (!CHANGE_VALUES.includes(want)) {
+            if (typeof want !== 'string' || !CHANGE_VALUES.includes(want)) {
                 throw new Error(`on: change must be one of ${CHANGE_VALUES.join(', ')}`);
             }
             if (want !== 'any') {
-                checks.push((s, o) => compare(want, s?.val, o?.val));
+                checks.push((st, o) => compare(want as Op, st?.val, o?.val));
             }
             continue;
         }
@@ -154,8 +259,8 @@ function compileTrigger(spec) {
         }
         const [, old, field, suffix = ''] = m;
         const op = COND_OPS[suffix];
-        checks.push((s, o) => {
-            const src = old ? o : s;
+        checks.push((st, o) => {
+            const src = old ? o : st;
             return src != null && compare(op, src[field], want);
         });
     }
@@ -163,8 +268,8 @@ function compileTrigger(spec) {
         patterns: ids,
         res: ids ? ids.map(globToRegExp) : null,
         enumSel: hasEnum ? enumSel : null,
-        test: (s, o) => checks.every((c) => c(s, o)),
-        infoTest: infoChecks.length ? (info) => infoChecks.every((c) => c(info)) : null,
+        test: (st, o) => checks.every(c => c(st, o)),
+        infoTest: infoChecks.length ? info => infoChecks.every(c => c(info)) : null,
     };
 }
 
@@ -176,8 +281,14 @@ const COMMON_KEYS = ['name', 'type', 'role', 'unit', 'min', 'max', 'step', 'stat
 /**
  * Next time of an astro event after `after`, shifted by `shiftMin` minutes. Looks a few days ahead:
  * far north some events do not happen on a given day (suncalc2 gives an invalid date).
+ *
+ * @param name the event
+ * @param shiftMin minutes to shift it by
+ * @param lat latitude
+ * @param lon longitude
+ * @param after time in ms
  */
-function nextAstro(name, shiftMin, lat, lon, after) {
+function nextAstro(name: string, shiftMin: number, lat: number, lon: number, after: number): number | null {
     const base = new Date(after);
     base.setHours(12, 0, 0, 0);
     for (let d = -1; d <= 7; d++) {
@@ -314,36 +425,64 @@ const API = `
     __iob_dispatch = function(i, ...) return handlers[i](...) end
 `;
 
+/** A scheduled job: a croner job or an astro job */
+interface Job {
+    stop: () => void;
+}
+
+function isLimitError(e: unknown): boolean {
+    const err = e as Error | undefined;
+    return err?.name === 'LuaTimeoutError' || /timeout exceeded|not enough memory/.test(String(err?.message));
+}
+
+function message(e: unknown): string {
+    return e instanceof Error ? e.message : String(e);
+}
+
+/** One script in its own Lua state */
 class LuaScript {
+    private readonly limits: Limits;
+    private triggers: RegisteredTrigger[] = [];
+    private crons = new Map<number, Job>();
+    private cronSeq = 0;
+    private stopHandlers: number[] = [];
+    private readonly timers = new Map<number, { handle: TimerHandle; every: boolean }>();
+    private timerSeq = 0;
+    /** Whether the script is running */
+    running = false;
+    private engine: LuaEngine | null = null;
+
     /**
-     * @param {LuaFactory} factory shared wasm module
-     * @param {string} id script id, e.g. script.lua.test.double
-     * @param {string} source Lua source
-     * @param {object} api host callbacks: setState(id, val, ack), getState(id) -> Promise, log(level, msg),
-     *   problem(id, reason|null)
-     * @param {{cpuMs?: number, memoryBytes?: number, wallMs?: number}} limits
+     * @param factory shared wasm module
+     * @param id script id, e.g. script.lua.test.double
+     * @param source Lua source
+     * @param api host callbacks
+     * @param limits resource limits
      */
-    constructor(factory, id, source, api, limits = {}) {
-        this.factory = factory;
-        this.id = id;
-        this.source = source;
-        this.api = api;
+    constructor(
+        private readonly factory: LuaFactory,
+        readonly id: string,
+        private readonly source: string,
+        private readonly api: HostApi,
+        limits: Partial<Limits> = {},
+    ) {
         this.limits = { ...DEFAULTS, ...limits };
-        this.triggers = []; // { pattern, re, idx }
-        this.crons = new Map(); // schedule id -> job with stop()
-        this.cronSeq = 0;
-        this.stopHandlers = [];
-        this.timers = new Map(); // id -> { handle, every }
-        this.timerSeq = 0;
-        this.running = false;
-        this.engine = null;
     }
 
-    /** schedule({ astro = "sunset", shift = 15 }, fn): a job that re-arms itself after each run */
-    /** Check an astro name, shift and the system location; shared by schedule() and get_astro() */
-    astroArgs(spec, fn) {
+    /**
+     * Check an astro name, shift and the system location; shared by schedule() and get_astro()
+     *
+     * @param spec astro name and shift
+     * @param spec.astro the event
+     * @param spec.shift minutes to shift it by
+     * @param fn the calling function's name, for messages
+     */
+    private astroArgs(
+        spec: { astro?: unknown; shift?: unknown },
+        fn: string,
+    ): { name: string; shift: number; lat: number; lon: number } {
         const name = spec.astro;
-        if (!ASTRO.includes(name)) {
+        if (typeof name !== 'string' || !ASTRO.includes(name)) {
             throw new Error(`${fn}: astro must be one of ${ASTRO.join(', ')}`);
         }
         const shift = spec.shift == null ? 0 : Number(spec.shift);
@@ -357,8 +496,12 @@ class LuaScript {
         return { name, shift, lat: loc.latitude, lon: loc.longitude };
     }
 
-    /** create_state ids: below 0_userdata.0 or this instance; a bare name goes below this instance */
-    stateId(id) {
+    /**
+     * create_state ids: below 0_userdata.0 or this instance; a bare name goes below this instance
+     *
+     * @param id what the script gave
+     */
+    private stateId(id: string): string {
         const ns = this.api.namespace;
         if (id.startsWith('0_userdata.0.') || id.startsWith(`${ns}.`)) {
             return id;
@@ -366,22 +509,28 @@ class LuaScript {
         if (/^[^.]+\.\d+\./.test(id)) {
             throw new Error(`create_state: only below 0_userdata.0 or ${ns} ("${id}")`);
         }
-        if (!id || id.startsWith('.') || id.endsWith('.') || id.includes('..') || /[*?\[\]"'`,;\s]/.test(id)) {
+        if (!id || id.startsWith('.') || id.endsWith('.') || id.includes('..') || /[*?[\]"'`,;\s]/.test(id)) {
             throw new Error(`create_state: "${id}" is not a valid state id`);
         }
         return `${ns}.${id}`;
     }
 
-    /** common for a new state: what the script gave (known keys only), with name, type and role filled in */
-    stateCommon(id, initial, given) {
-        const unknown = Object.keys(given).filter((k) => !COMMON_KEYS.includes(k));
+    /**
+     * common for a new state: what the script gave (known keys only), with name, type and role filled in
+     *
+     * @param id the full state id
+     * @param initial the initial value
+     * @param given common as the script gave it
+     */
+    private stateCommon(id: string, initial: unknown, given: Record<string, unknown>): Record<string, unknown> {
+        const unknown = Object.keys(given).filter(k => !COMMON_KEYS.includes(k));
         if (unknown.length) {
             throw new Error(`create_state: unknown common key "${unknown[0]}" (${COMMON_KEYS.join(', ')})`);
         }
-        const common = { ...plain(given) };
-        const guess = { number: 'number', string: 'string', boolean: 'boolean' }[typeof initial] || 'mixed';
-        common.type = common.type ?? guess;
-        if (!STATE_TYPES.includes(common.type)) {
+        const common = { ...(plain(given) as Record<string, unknown>) };
+        const guesses: Record<string, string> = { number: 'number', string: 'string', boolean: 'boolean' };
+        common.type = common.type ?? guesses[typeof initial] ?? 'mixed';
+        if (typeof common.type !== 'string' || !STATE_TYPES.includes(common.type)) {
             throw new Error(`create_state: type must be one of ${STATE_TYPES.join(', ')}`);
         }
         common.name = common.name ?? id.split('.').pop();
@@ -391,45 +540,60 @@ class LuaScript {
         return common;
     }
 
-    astroJob(spec, idx) {
-        const unknown = Object.keys(spec).filter((k) => k !== 'astro' && k !== 'shift');
+    /**
+     * schedule({ astro = "sunset", shift = 15 }, fn): a job that re-arms itself after each run
+     *
+     * @param spec what the script gave
+     * @param idx handler index
+     */
+    private astroJob(spec: Record<string, unknown>, idx: number): Job {
+        const unknown = Object.keys(spec).filter(k => k !== 'astro' && k !== 'shift');
         if (unknown.length) {
             throw new Error(`schedule: unknown key "${unknown[0]}" (astro, shift)`);
         }
         const { name, shift, lat, lon } = this.astroArgs(spec, 'schedule');
-        const loc = { latitude: lat, longitude: lon };
         const t = this.api.timers;
-        const job = { handle: null, stopped: false };
-        const arm = (after) => {
-            const at = nextAstro(name, shift, loc.latitude, loc.longitude, after);
-            if (at == null || job.stopped) {
+        let handle: TimerHandle = null;
+        let stopped = false;
+        const arm = (after: number): void => {
+            const at = nextAstro(name, shift, lat, lon, after);
+            if (at == null || stopped) {
                 return;
             }
-            job.handle = t.setTimeout(() => {
-                job.handle = null;
-                arm(at);
-                this.run(idx, [], `astro ${name}`);
-            }, Math.min(MAX_DELAY_MS, Math.max(0, at - Date.now())));
-        };
-        job.stop = () => {
-            job.stopped = true;
-            if (job.handle) {
-                t.clearTimeout(job.handle);
-            }
+            handle = t.setTimeout(
+                () => {
+                    handle = null;
+                    arm(at);
+                    void this.run(idx, [], `astro ${name}`);
+                },
+                Math.min(MAX_DELAY_MS, Math.max(0, at - Date.now())),
+            );
         };
         arm(Date.now());
-        return job;
+        return {
+            stop: () => {
+                stopped = true;
+                if (handle) {
+                    t.clearTimeout(handle);
+                }
+            },
+        };
     }
 
-    clearTimer(id) {
+    private clearTimer(id: number): void {
         const t = this.timers.get(id);
         if (t) {
             this.timers.delete(id);
-            (t.every ? this.api.timers.clearInterval : this.api.timers.clearTimeout)(t.handle);
+            if (t.every) {
+                this.api.timers.clearInterval(t.handle);
+            } else {
+                this.api.timers.clearTimeout(t.handle);
+            }
         }
     }
 
-    async start() {
+    /** Create the Lua state and run the script body; resolves to whether it is running */
+    async start(): Promise<boolean> {
         const { cpuMs, memoryBytes } = this.limits;
         this.engine = await this.factory.createEngine({
             enableProxy: false, // JS objects become Lua tables, not live proxies
@@ -438,24 +602,27 @@ class LuaScript {
             functionTimeout: cpuMs, // covers JS -> Lua callbacks outside the coroutine runner
         });
         const g = this.engine.global;
-        const log = (level) => (msg) => this.api.log(level, `[${this.id}] ${String(msg)}`);
+        const log =
+            (level: 'info' | 'warn' | 'error' | 'debug') =>
+            (msg: unknown): void =>
+                this.api.log(level, `[${this.id}] ${String(msg)}`);
         g.set('log', { info: log('info'), warn: log('warn'), error: log('error'), debug: log('debug') });
-        g.set('set_state', (id, val, ack) => {
+        g.set('set_state', (id: unknown, val: unknown, ack: unknown) => {
             this.api.setState(String(id), val, ack === true);
         });
-        g.set('__host_get', async (id) => plain(await this.api.getState(id)));
+        g.set('__host_get', async (id: string) => plain(await this.api.getState(id)));
         // checks happen before the promise, so a refusal is an error at the script's line
-        g.set('__host_object', (id) => {
+        g.set('__host_object', (id: string) => {
             if (id.startsWith('system.') || id.startsWith('_design/')) {
                 throw new Error(`get_object: system objects are not readable from scripts ("${id}")`);
             }
-            return this.api.getObject(id).then((o) => (o ? plain({ type: o.type, common: o.common }) : undefined));
+            return this.api.getObject(id).then(o => (o ? plain({ type: o.type, common: o.common }) : undefined));
         });
-        g.set('__host_create', (id, initial, common) => {
+        g.set('__host_create', (id: string, initial: unknown, common: Record<string, unknown> | undefined) => {
             const full = this.stateId(id);
             return this.api.createState(full, this.stateCommon(full, initial, common || {}), plain(initial));
         });
-        g.set('__host_astro', (name, shift, days) => {
+        g.set('__host_astro', (name: string, shift: unknown, days: unknown) => {
             const { lat, lon } = this.astroArgs({ astro: name, shift }, 'get_astro');
             const offset = days == null ? 0 : Number(days);
             if (!Number.isInteger(offset) || Math.abs(offset) > 366) {
@@ -469,7 +636,7 @@ class LuaScript {
             // seconds, like os.time(); nil on a day the event does not happen
             return Number.isFinite(at) ? Math.round(at / 1000 + (Number(shift) || 0) * 60) : undefined;
         });
-        g.set('__host_secret', (name) => {
+        g.set('__host_secret', (name: string) => {
             const store = this.api.secrets();
             if (!store) {
                 throw new Error(
@@ -482,93 +649,102 @@ class LuaScript {
             }
             return plain(store.get(name));
         });
-        g.set('__host_on', (spec, idx) => {
+        g.set('__host_on', (spec: unknown, idx: number) => {
             // throws on an unknown condition or enum, which the script sees as an error at that line
-            const t = { ...compileTrigger(spec), idx };
+            const t: RegisteredTrigger = { ...compileTrigger(spec), idx };
             if (t.enumSel) {
-                t.enumIds = this.api.info.resolveEnums(t.enumSel.ids, t.enumSel.names);
-                if (!t.enumIds) {
+                const found = this.api.info.resolveEnums(t.enumSel.ids, t.enumSel.names);
+                if (!found) {
                     const what = [...(t.enumSel.ids || []), ...(t.enumSel.names || [])].join('", "');
                     throw new Error(`on: no enum matches "${what}"`);
                 }
+                t.enumIds = found;
             }
             this.triggers.push(t);
         });
-        g.set('send_to', (instance, command, message) => {
+        g.set('send_to', (instance: unknown, command: unknown, msg: unknown) => {
             if (!/^[a-z0-9_-]+\.\d+$/i.test(String(instance))) {
-                throw new Error(`send_to: "${instance}" is not an instance like "telegram.0"`);
+                throw new Error(`send_to: "${String(instance)}" is not an instance like "telegram.0"`);
             }
-            this.api.sendTo(String(instance), String(command), message ?? null);
+            this.api.sendTo(String(instance), String(command), msg ?? null);
         });
-        g.set('__host_timer', (idx, ms, every) => {
+        g.set('__host_timer', (idx: number, ms: unknown, every: boolean) => {
             if (this.timers.size >= MAX_TIMERS) {
                 throw new Error(`too many timers (${MAX_TIMERS}); clear_timer the ones no longer needed`);
             }
             const delay = Math.min(MAX_DELAY_MS, Math.max(every ? MIN_INTERVAL_MS : 0, Number(ms) || 0));
             const id = ++this.timerSeq;
-            const fire = () => {
+            const fire = (): void => {
                 if (!every) {
                     this.timers.delete(id);
                 }
-                return this.run(idx, [], every ? 'interval' : 'timeout');
+                void this.run(idx, [], every ? 'interval' : 'timeout');
             };
             const t = this.api.timers;
             const handle = every ? t.setInterval(fire, delay) : t.setTimeout(fire, delay);
             this.timers.set(id, { handle, every });
             return id;
         });
-        g.set('__host_clear', (id) => this.clearTimer(id));
-        g.set('__host_on_stop', (idx) => {
+        g.set('__host_clear', (id: number) => this.clearTimer(id));
+        g.set('__host_on_stop', (idx: number) => {
             this.stopHandlers.push(idx);
         });
-        g.set('__host_schedule', (expr, idx) => {
+        g.set('__host_schedule', (expr: unknown, idx: number) => {
             // throws on a bad expression, which the script sees as an error at that line
-            const job =
+            const job: Job =
                 typeof expr === 'object' && expr
-                    ? this.astroJob(expr, idx)
-                    : new Cron(expr, { protect: true }, () => this.run(idx, []));
+                    ? this.astroJob(expr as Record<string, unknown>, idx)
+                    : // returning the run's promise is what lets `protect` skip a run while the last one is busy
+                      new Cron(String(expr), { protect: true }, () => this.run(idx, []));
             const id = ++this.cronSeq;
             this.crons.set(id, job);
             return id;
         });
-        g.set('__host_unschedule', (id) => {
+        g.set('__host_unschedule', (id: number) => {
             this.crons.get(id)?.stop();
             this.crons.delete(id);
         });
-        g.set('__host_json_decode', (text) => {
+        g.set('__host_json_decode', (text: unknown) => {
             if (typeof text !== 'string') {
                 throw new Error(`json.decode: expected text, got ${text == null ? 'nil' : typeof text}`);
             }
             try {
                 return dropNulls(JSON.parse(text));
             } catch (e) {
-                throw new Error(`json.decode: ${e.message}`);
+                throw new Error(`json.decode: ${message(e)}`);
             }
         });
         // an empty Lua table has no way to say whether it is a list or an object: it becomes {}
-        g.set('__host_json_encode', (value) => JSON.stringify(value ?? null));
+        g.set('__host_json_encode', (value: unknown) => JSON.stringify(value ?? null));
         this.engine.doStringSync(SANDBOX);
         this.engine.doStringSync(API);
         g.setMemoryMax(memoryBytes);
 
         try {
-            await this.exec((th) => th.loadString(this.source, `=${this.id}`), [], 0);
+            await this.exec(th => th.loadString(this.source, `=${this.id}`), [], 0);
         } catch (e) {
-            this.kill(`could not be started: ${e.message}`);
+            this.kill(`could not be started: ${message(e)}`);
             return false;
         }
         this.running = true;
         this.api.problem(this.id, null);
-        this.api.log('info', `[${this.id}] started (${this.triggers.length} trigger(s), ${this.crons.size} schedule(s))`);
+        this.api.log(
+            'info',
+            `[${this.id}] started (${this.triggers.length} trigger(s), ${this.crons.size} schedule(s))`,
+        );
         return true;
     }
 
     /**
      * Run Lua as a coroutine until it finishes. Each resume gets the CPU budget; while the coroutine
      * waits for a promise no budget runs. wallMs caps the whole run, so endless awaiting ends too.
+     *
+     * @param load puts the function to run on the new thread
+     * @param args arguments to push
+     * @param argCount how many values the first resume passes
      */
-    async exec(load, args, argCount) {
-        const engine = this.engine;
+    private async exec(load: (th: Thread) => void, args: unknown[], argCount: number): Promise<void> {
+        const engine = this.engine!;
         const g = engine.global;
         const th = g.newThread();
         // anchor the coroutine in the registry instead of the shared stack, where concurrent runs
@@ -594,12 +770,13 @@ class LuaScript {
                     th.assertOk(res.result);
                     return;
                 }
-                let yielded;
+                let yielded: unknown;
                 if (res.resultCount > 0) {
                     yielded = th.getValue(-1);
                     th.pop(res.resultCount);
                 }
-                await (yielded && typeof yielded.then === 'function' ? yielded : new Promise((r) => setImmediate(r)));
+                const p = yielded as Promise<unknown> | undefined;
+                await (p && typeof p.then === 'function' ? p : new Promise(r => setImmediate(r)));
                 if (this.engine !== engine) {
                     return; // stopped or replaced while waiting: abandon quietly
                 }
@@ -614,15 +791,21 @@ class LuaScript {
         }
     }
 
-    /** Run handler `idx` with `args`; a limit overrun stops the script, other errors are only logged */
-    async run(idx, args, what = 'handler') {
+    /**
+     * Run handler `idx` with `args`; a limit overrun stops the script, other errors are only logged
+     *
+     * @param idx handler index
+     * @param args arguments
+     * @param what what ran, for messages
+     */
+    async run(idx: number, args: unknown[], what = 'handler'): Promise<void> {
         if (!this.running) {
             return;
         }
         const started = Date.now();
         try {
             await this.exec(
-                (th) => th.loadString('return __iob_dispatch(...)', '=dispatch'),
+                th => th.loadString('return __iob_dispatch(...)', '=dispatch'),
                 [idx, ...args],
                 1 + args.length,
             );
@@ -633,34 +816,45 @@ class LuaScript {
             const fatal = isLimitError(e);
             this.api.log(
                 'error',
-                `[${this.id}] ${what} ${fatal ? 'exceeded its limits' : 'raised'} after ${Date.now() - started} ms: ${e.message}`,
+                `[${this.id}] ${what} ${fatal ? 'exceeded its limits' : 'raised'} after ${Date.now() - started} ms: ${message(e)}`,
             );
             if (fatal) {
-                this.kill(`stopped: limit exceeded (${e.message})`);
+                this.kill(`stopped: limit exceeded (${message(e)})`);
             }
         }
     }
 
     /** Patterns this script wants, for the host to subscribe to */
-    patterns() {
-        return this.triggers.flatMap((t) => t.patterns || this.api.info.memberPatterns(t.enumIds));
+    patterns(): string[] {
+        return this.triggers.flatMap(t => t.patterns || this.api.info.memberPatterns(t.enumIds || []));
     }
 
-    /** Does a state id belong to this trigger? By its patterns, or for an enum-only trigger by membership */
-    matches(t, id) {
+    /**
+     * Does a state id belong to this trigger? By its patterns, or for an enum-only trigger by membership
+     *
+     * @param t the trigger
+     * @param id the state id
+     */
+    private matches(t: RegisteredTrigger, id: string): boolean {
         if (t.res) {
-            return t.res.some((re) => re.test(id));
+            return t.res.some(re => re.test(id));
         }
         const mine = this.api.info.enumsOf(id);
-        return t.enumIds.some((e) => mine.includes(e));
+        return (t.enumIds || []).some(e => mine.includes(e));
     }
 
-    /** Deliver one state change to every matching trigger */
-    async dispatch(id, state, oldState) {
+    /**
+     * Deliver one state change to every matching trigger
+     *
+     * @param id the state id
+     * @param state the new state
+     * @param oldState the state before
+     */
+    async dispatch(id: string, state: StateLike, oldState: StateLike): Promise<void> {
         if (!this.running) {
             return;
         }
-        let fire = this.triggers.filter((t) => this.matches(t, id) && t.test(state, oldState));
+        let fire = this.triggers.filter(t => this.matches(t, id) && t.test(state, oldState));
         if (!fire.length) {
             return;
         }
@@ -669,17 +863,17 @@ class LuaScript {
             return; // stopped while the object was read
         }
         fire = fire.filter(
-            (t) => (!t.enumIds || t.enumIds.some((e) => info.enum_ids.includes(e))) && (!t.infoTest || t.infoTest(info)),
+            t => (!t.enumIds || t.enumIds.some(e => info.enum_ids.includes(e))) && (!t.infoTest || t.infoTest(info)),
         );
         if (!fire.length) {
             return;
         }
         const event = plain({ id, state, old_state: oldState, ...info });
-        await Promise.all(fire.map((t) => this.run(t.idx, [event], `handler for ${id}`)));
+        await Promise.all(fire.map(t => this.run(t.idx, [event], `handler for ${id}`)));
     }
 
     /** Orderly stop: run on_stop handlers (with the same budget), then free the state */
-    async stop() {
+    async stop(): Promise<void> {
         if (this.running) {
             for (const idx of this.stopHandlers) {
                 await this.run(idx, [], 'on_stop');
@@ -688,12 +882,17 @@ class LuaScript {
         this.kill('stopped');
     }
 
-    kill(reason) {
+    /**
+     * Stop at once and free the state
+     *
+     * @param reason 'stopped', or the problem that stopped it
+     */
+    kill(reason: string): boolean {
         const wasRunning = this.running;
         this.running = false;
-        this.crons.forEach((c) => c.stop());
+        this.crons.forEach(c => c.stop());
         this.crons = new Map();
-        [...this.timers.keys()].forEach((id) => this.clearTimer(id));
+        [...this.timers.keys()].forEach(id => this.clearTimer(id));
         this.triggers = [];
         this.stopHandlers = [];
         if (this.engine && !this.engine.global.isClosed()) {
@@ -709,51 +908,58 @@ class LuaScript {
         return wasRunning;
     }
 
-    memoryUsed() {
+    /** Bytes the Lua state uses */
+    memoryUsed(): number {
         return this.engine ? this.engine.global.getMemoryUsed() : 0;
     }
 }
 
-function isLimitError(e) {
-    const msg = String(e && e.message);
-    return (e && e.name === 'LuaTimeoutError') || /timeout exceeded|not enough memory/.test(msg);
-}
+/** Runs every script of one instance */
+export class LuaHost {
+    private readonly api: HostApi;
+    private readonly factory = new LuaFactory();
+    private readonly scripts = new Map<string, LuaScript>();
 
-class LuaHost {
     /**
-     * @param {object} api setState(id, val, ack), getState(id), log(level, msg), problem(id, reason|null),
-     *   sendTo(instance, command, message), info (an ObjectInfo: names, channel, device, enums),
-     *   location() -> {latitude, longitude} for astro schedules, namespace, getObject(id),
-     *   createState(id, common, initial) -> Promise<created>, secrets() -> Map name -> fields, or null when off,
-     *   and timers {setTimeout, clearTimeout, setInterval, clearInterval}:
-     *   the adapter passes its own, which it clears on unload (no plain JS timers in shipped code)
+     * @param api host callbacks; missing ones get harmless defaults
+     * @param limits resource limits per script
      */
-    constructor(api, limits) {
+    constructor(
+        api: Partial<HostApi> & Pick<HostApi, 'setState' | 'log' | 'timers'>,
+        private readonly limits: Partial<Limits> = {},
+    ) {
         this.api = {
             problem: () => {},
-            getState: async () => null,
+            getState: () => Promise.resolve(null),
             sendTo: () => {},
-            info: new ObjectInfo({ getObject: async () => null, getEnums: async () => ({}) }),
+            info: new ObjectInfo({ getObject: () => Promise.resolve(null), getEnums: () => Promise.resolve({}) }),
             namespace: 'luascript.0',
-            getObject: async () => null,
-            createState: async () => false,
+            getObject: () => Promise.resolve(null),
+            createState: () => Promise.resolve(false),
             secrets: () => null,
             ...api,
         };
-        this.limits = limits;
-        this.factory = new LuaFactory();
-        this.scripts = new Map();
     }
 
-    /** Start or replace a script; returns whether it is running */
-    async load(id, source) {
+    /**
+     * Start or replace a script; resolves to whether it is running
+     *
+     * @param id script id
+     * @param source Lua source
+     */
+    async load(id: string, source: string): Promise<boolean> {
         await this.unload(id);
         const script = new LuaScript(this.factory, id, source, this.api, this.limits);
         this.scripts.set(id, script);
         return script.start();
     }
 
-    async unload(id) {
+    /**
+     * Stop a script, running its on_stop handlers
+     *
+     * @param id script id
+     */
+    async unload(id: string): Promise<void> {
         const old = this.scripts.get(id);
         if (old) {
             this.scripts.delete(id);
@@ -762,43 +968,61 @@ class LuaHost {
     }
 
     /** Every pattern any running script listens to */
-    patterns() {
-        return [...new Set([...this.scripts.values()].flatMap((s) => (s.running ? s.patterns() : [])))];
+    patterns(): string[] {
+        return [...new Set([...this.scripts.values()].flatMap(s => (s.running ? s.patterns() : [])))];
     }
 
-    dispatch(id, state, oldState) {
-        return Promise.all([...this.scripts.values()].map((s) => s.dispatch(id, state, oldState)));
+    /**
+     * Deliver a state change to every script
+     *
+     * @param id state id
+     * @param state new state
+     * @param oldState state before
+     */
+    async dispatch(id: string, state: StateLike, oldState: StateLike): Promise<void> {
+        await Promise.all([...this.scripts.values()].map(s => s.dispatch(id, state, oldState)));
     }
 
-    running() {
-        return [...this.scripts.values()].filter((s) => s.running).map((s) => s.id);
+    /** Ids of the running scripts */
+    running(): string[] {
+        return [...this.scripts.values()].filter(s => s.running).map(s => s.id);
+    }
+
+    /**
+     * Bytes used by a script's Lua state (for tests and diagnostics)
+     *
+     * @param id script id
+     */
+    memoryUsed(id: string): number {
+        return this.scripts.get(id)?.memoryUsed() ?? 0;
     }
 
     /**
      * Compile without running, for the editor. Only syntax errors are found; Lua has no static
      * checker beyond its parser.
-     * @returns {Promise<Array<{message: string, line: number}>>}
+     *
+     * @param source Lua source
      */
-    async check(source) {
+    async check(source: string): Promise<{ message: string; line: number }[]> {
         const engine = await this.factory.createEngine({ enableProxy: false, injectObjects: false });
         try {
             engine.global.set('__src', String(source));
-            const err = engine.doStringSync('local _, err = load(__src, "=script", "t"); return err');
-            if (!err) {
+            // load() reports a syntax error as text, or nothing when the source compiles
+            const err: unknown = engine.doStringSync('local _, err = load(__src, "=script", "t"); return err');
+            if (typeof err !== 'string' || !err) {
                 return [];
             }
-            const m = /^script:(\d+): (.*)$/s.exec(String(err));
-            return [{ message: m ? m[2] : String(err), line: m ? Number(m[1]) : 1 }];
+            const m = /^script:(\d+): (.*)$/s.exec(err);
+            return [{ message: m ? m[2] : err, line: m ? Number(m[1]) : 1 }];
         } finally {
             engine.global.close();
         }
     }
 
-    async stopAll() {
+    /** Stop every script */
+    async stopAll(): Promise<void> {
         for (const id of [...this.scripts.keys()]) {
             await this.unload(id);
         }
     }
 }
-
-module.exports = { LuaHost, globToRegExp };

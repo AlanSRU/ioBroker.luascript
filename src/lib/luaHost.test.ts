@@ -1,22 +1,34 @@
-'use strict';
-const test = require('node:test');
-const assert = require('node:assert/strict');
-const { LuaHost } = require('../lib/luaHost');
-const { ObjectInfo } = require('../lib/objectInfo');
-const SunCalc = require('suncalc2');
+import assert from 'node:assert/strict';
+import * as SunCalc from 'suncalc2';
+import { LuaHost } from './luaHost';
+import { ObjectInfo } from './objectInfo';
 
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const sleep = (ms: number): Promise<void> => new Promise(r => setTimeout(r, ms));
 
-function makeHost(limits, { states = {}, getDelayMs = 0, objects = {}, location, timers, secrets = null } = {}) {
-    const created = [];
+function makeHost(
+    limits?: any,
+    { states = {}, getDelayMs = 0, objects = {}, location, timers, secrets = null }: any = {},
+): {
+    host: LuaHost;
+    writes: any[];
+    logs: string[];
+    problems: any[];
+    sends: any[];
+    info: ObjectInfo;
+    created: any[];
+} {
+    const created: any[] = [];
     const info = new ObjectInfo({
-        getObject: async (id) => objects[id] ?? null,
-        getEnums: async () => Object.fromEntries(Object.entries(objects).filter(([id]) => id.startsWith('enum.'))),
+        getObject: id => Promise.resolve(objects[id] ?? null),
+        getEnums: () =>
+            Promise.resolve(
+                Object.fromEntries(Object.entries(objects).filter(([id]) => id.startsWith('enum.'))) as any,
+            ),
     });
-    const writes = [];
-    const logs = [];
-    const problems = [];
-    const sends = [];
+    const writes: any[] = [];
+    const logs: any[] = [];
+    const problems: any[] = [];
+    const sends: any[] = [];
     const host = new LuaHost(
         {
             setState: (id, val, ack) => writes.push({ id, val, ack }),
@@ -25,17 +37,17 @@ function makeHost(limits, { states = {}, getDelayMs = 0, objects = {}, location,
             info,
             location: () => location,
             namespace: 'luascript.0',
-            getObject: async (id) => objects[id] ?? null,
-            createState: async (id, common, initial) => {
+            getObject: id => Promise.resolve(objects[id] ?? null),
+            createState: (id, common, initial) => {
                 if (objects[id]) {
-                    return false;
+                    return Promise.resolve(false);
                 }
                 objects[id] = { type: 'state', common };
                 created.push({ id, common, initial });
-                return true;
+                return Promise.resolve(true);
             },
             secrets: () => secrets,
-            getState: async (id) => {
+            getState: async id => {
                 await sleep(getDelayMs);
                 return states[id] ?? null;
             },
@@ -52,7 +64,7 @@ on("t.0.in", function(e) set_state("t.0.out", e.state.val * 2, true) end)
 on_stop(function() log.info("double bye") end)
 `;
 
-test('handler runs and writes', async () => {
+it('handler runs and writes', async () => {
     const { host, writes } = makeHost();
     assert.equal(await host.load('s.double', DOUBLE), true);
     await host.dispatch('t.0.in', { val: 21, ack: false }, null);
@@ -60,7 +72,7 @@ test('handler runs and writes', async () => {
     await host.stopAll();
 });
 
-test('runaway handler is stopped and does not affect another script', async () => {
+it('runaway handler is stopped and does not affect another script', async () => {
     const { host, writes, logs, problems } = makeHost({ cpuMs: 100 });
     await host.load('s.double', DOUBLE);
     await host.load('s.spin', `on("t.0.in", function(e) while true do end end)`);
@@ -69,52 +81,72 @@ test('runaway handler is stopped and does not affect another script', async () =
     const took = Date.now() - t0;
     assert.ok(took < 1000, `dispatch blocked ${took} ms`);
     assert.deepEqual(host.running(), ['s.double']);
-    assert.ok(logs.some((l) => l.includes('s.spin') && l.includes('exceeded its limits')), logs.join('\n'));
-    assert.ok(problems.some((p) => p.id === 's.spin' && /limit exceeded/.test(p.reason)));
+    assert.ok(
+        logs.some(l => l.includes('s.spin') && l.includes('exceeded its limits')),
+        logs.join('\n'),
+    );
+    assert.ok(problems.some(p => p.id === 's.spin' && /limit exceeded/.test(p.reason)));
     // the survivor still handles the next event
     await host.dispatch('t.0.in', { val: 5 }, null);
-    assert.deepEqual(writes.map((w) => w.val), [2, 10]);
+    assert.deepEqual(
+        writes.map(w => w.val),
+        [2, 10],
+    );
     await host.stopAll();
 });
 
-test('runaway top-level body is refused at load and reported', async () => {
+it('runaway top-level body is refused at load and reported', async () => {
     const { host, logs, problems } = makeHost({ cpuMs: 100 });
     const t0 = Date.now();
     assert.equal(await host.load('s.spin', 'while true do end'), false);
     assert.ok(Date.now() - t0 < 1000);
-    assert.ok(logs.some((l) => l.includes('could not be started')), logs.join('\n'));
-    assert.ok(problems.some((p) => p.id === 's.spin' && p.reason));
+    assert.ok(
+        logs.some(l => l.includes('could not be started')),
+        logs.join('\n'),
+    );
+    assert.ok(problems.some(p => p.id === 's.spin' && p.reason));
 });
 
-test('memory hog is capped and stopped, other script unaffected', async () => {
+it('memory hog is capped and stopped, other script unaffected', async () => {
     const { host, writes, logs } = makeHost({ memoryBytes: 4 * 1024 * 1024, cpuMs: 2000 });
     await host.load('s.double', DOUBLE);
-    await host.load('s.hog', `
+    await host.load(
+        's.hog',
+        `
         local t = {}
         on("t.0.in", function(e) for i = 1, 1e8 do t[i] = string.rep("x", 1000) .. i end end)
-    `);
+    `,
+    );
     await host.dispatch('t.0.in', { val: 3 }, null);
     assert.deepEqual(host.running(), ['s.double']);
-    assert.ok(logs.some((l) => l.includes('s.hog') && /not enough memory/.test(l)), logs.join('\n'));
+    assert.ok(
+        logs.some(l => l.includes('s.hog') && /not enough memory/.test(l)),
+        logs.join('\n'),
+    );
     await host.dispatch('t.0.in', { val: 4 }, null);
-    assert.deepEqual(writes.map((w) => w.val), [6, 8]);
+    assert.deepEqual(
+        writes.map(w => w.val),
+        [6, 8],
+    );
     await host.stopAll();
 });
 
-test('ordinary error is logged, script keeps running, no problem reported', async () => {
+it('ordinary error is logged, script keeps running, no problem reported', async () => {
     const { host, logs, problems } = makeHost();
     await host.load('s.err', `on("t.0.in", function(e) error("boom") end)`);
     await host.dispatch('t.0.in', { val: 1 }, null);
     await host.dispatch('t.0.in', { val: 2 }, null);
     assert.deepEqual(host.running(), ['s.err']);
-    assert.equal(logs.filter((l) => l.includes('raised')).length, 2);
+    assert.equal(logs.filter(l => l.includes('raised')).length, 2);
     assert.deepEqual(problems, [{ id: 's.err', reason: null }]); // only the "started fine" clear
     await host.stopAll();
 });
 
-test('sandbox: no io/os.execute/require, no path from event or promise back into JS', async () => {
+it('sandbox: no io/os.execute/require, no path from event or promise back into JS', async () => {
     const { host, writes } = makeHost();
-    await host.load('s.probe', `
+    await host.load(
+        's.probe',
+        `
         on("t.0.in", function(e)
             set_state("r.io", io == nil, true)
             set_state("r.exec", os.execute == nil, true)
@@ -127,9 +159,10 @@ test('sandbox: no io/os.execute/require, no path from event or promise back into
             set_state("r.loadtext", load("return 7")() == 7, true)
             set_state("r.hostfns", __host_get == nil and __host_on == nil, true)
         end)
-    `);
+    `,
+    );
     await host.dispatch('t.0.in', { val: 1 }, null);
-    const r = Object.fromEntries(writes.map((w) => [w.id, w.val]));
+    const r = Object.fromEntries(writes.map(w => [w.id, w.val]));
     assert.equal(r['r.io'], true);
     assert.equal(r['r.exec'], true);
     assert.equal(r['r.require'], true);
@@ -143,19 +176,24 @@ test('sandbox: no io/os.execute/require, no path from event or promise back into
     await host.stopAll();
 });
 
-test('edit replaces handlers and runs on_stop of the old version', async () => {
+it('edit replaces handlers and runs on_stop of the old version', async () => {
     const { host, writes, logs } = makeHost();
     await host.load('s.double', DOUBLE);
     await host.load('s.double', `on("t.0.in", function(e) set_state("t.0.out", e.state.val * 3, true) end)`);
     await host.dispatch('t.0.in', { val: 2 }, null);
-    assert.deepEqual(writes.map((w) => w.val), [6]);
-    assert.ok(logs.some((l) => l.includes('double bye')));
+    assert.deepEqual(
+        writes.map(w => w.val),
+        [6],
+    );
+    assert.ok(logs.some(l => l.includes('double bye')));
     await host.stopAll();
 });
 
-test('get_state from a handler and from the script body', async () => {
+it('get_state from a handler and from the script body', async () => {
     const { host, writes } = makeHost({}, { states: { 'x.0.level': { val: 7, ack: true, q: 0, lc: null } } });
-    await host.load('s.read', `
+    await host.load(
+        's.read',
+        `
         local at_start = get_state("x.0.level")
         set_state("r.start", at_start.val, true)
         on("t.0.in", function(e)
@@ -165,9 +203,10 @@ test('get_state from a handler and from the script body', async () => {
             set_state("r.missing", missing == nil, true)
             set_state("r.lc", s.lc == nil, true)
         end)
-    `);
+    `,
+    );
     await host.dispatch('t.0.in', { val: 3 }, null);
-    const r = Object.fromEntries(writes.map((w) => [w.id, w.val]));
+    const r = Object.fromEntries(writes.map(w => [w.id, w.val]));
     assert.equal(r['r.start'], 7);
     assert.equal(r['r.sum'], 10);
     assert.equal(r['r.missing'], true);
@@ -175,21 +214,24 @@ test('get_state from a handler and from the script body', async () => {
     await host.stopAll();
 });
 
-test('waiting for get_state does not count against the CPU budget', async () => {
+it('waiting for get_state does not count against the CPU budget', async () => {
     const { host, writes } = makeHost({ cpuMs: 100 }, { states: { 'x.0.a': { val: 1 } }, getDelayMs: 300 });
-    await host.load('s.slow', `
+    await host.load(
+        's.slow',
+        `
         on("t.0.in", function(e)
             local a = get_state("x.0.a")
             set_state("r.after", a.val, true)
         end)
-    `);
+    `,
+    );
     await host.dispatch('t.0.in', { val: 1 }, null);
     assert.deepEqual(host.running(), ['s.slow']);
     assert.deepEqual(writes, [{ id: 'r.after', val: 1, ack: true }]);
     await host.stopAll();
 });
 
-test('runaway loop after a get_state is still stopped', async () => {
+it('runaway loop after a get_state is still stopped', async () => {
     const { host } = makeHost({ cpuMs: 100 }, { states: { 'x.0.a': { val: 1 } } });
     await host.load('s.spin2', `on("t.0.in", function(e) get_state("x.0.a") while true do end end)`);
     const t0 = Date.now();
@@ -198,12 +240,15 @@ test('runaway loop after a get_state is still stopped', async () => {
     assert.deepEqual(host.running(), []);
 });
 
-test('schedule fires, and stops with the script', async () => {
+it('schedule fires, and stops with the script', async () => {
     const { host, writes } = makeHost();
-    await host.load('s.tick', `
+    await host.load(
+        's.tick',
+        `
         local n = 0
         schedule("* * * * * *", function() n = n + 1; set_state("r.tick", n, true) end)
-    `);
+    `,
+    );
     await sleep(2300);
     const fired = writes.length;
     assert.ok(fired >= 2 && fired <= 3, `fired ${fired} times in 2.3 s`);
@@ -212,25 +257,30 @@ test('schedule fires, and stops with the script', async () => {
     assert.equal(writes.length, fired, 'schedule kept firing after stop');
 });
 
-test('bad cron expression refuses the script', async () => {
+it('bad cron expression refuses the script', async () => {
     const { host, logs } = makeHost();
     assert.equal(await host.load('s.badcron', `schedule("every tuesday", function() end)`), false);
-    assert.ok(logs.some((l) => l.includes('could not be started') && /CronPattern/.test(l)), logs.join('\n'));
+    assert.ok(
+        logs.some(l => l.includes('could not be started') && /CronPattern/.test(l)),
+        logs.join('\n'),
+    );
 });
 
-test('memory per idle script', async () => {
+it('memory per idle script', async () => {
     const { host } = makeHost();
     const before = process.memoryUsage().rss;
     for (let i = 0; i < 20; i++) {
         await host.load(`s.m${i}`, DOUBLE);
     }
-    const perScriptLua = host.scripts.get('s.m0').memoryUsed();
+    const perScriptLua = (host as any).scripts.get('s.m0').memoryUsed();
     const rssPer = (process.memoryUsage().rss - before) / 20;
-    console.log(`lua heap per script: ${(perScriptLua / 1024).toFixed(0)} KiB, rss per script: ${(rssPer / 1024).toFixed(0)} KiB`);
+    console.log(
+        `lua heap per script: ${(perScriptLua / 1024).toFixed(0)} KiB, rss per script: ${(rssPer / 1024).toFixed(0)} KiB`,
+    );
     await host.stopAll();
 });
 
-test('check reports syntax errors with their line, without running anything', async () => {
+it('check reports syntax errors with their line, without running anything', async () => {
     const { host, writes } = makeHost();
     assert.deepEqual(await host.check('set_state("x", 1)\n'), []);
     assert.equal(writes.length, 0, 'check ran the script');
@@ -239,9 +289,16 @@ test('check reports syntax errors with their line, without running anything', as
     assert.match(p.message, /unexpected symbol near 'end'/);
 });
 
-const st = (val, ack = false) => ({ val, ack, ts: Date.now(), lc: Date.now(), from: 'system.adapter.x.0', q: 0 });
+const st = (val: unknown, ack = false): any => ({
+    val,
+    ack,
+    ts: Date.now(),
+    lc: Date.now(),
+    from: 'system.adapter.x.0',
+    q: 0,
+});
 
-test('on() conditions: change, ack, comparisons, lists, old_ fields', async () => {
+it('on() conditions: change, ack, comparisons, lists, old_ fields', async () => {
     const { host, writes } = makeHost();
     await host.load(
         's.cond',
@@ -252,7 +309,7 @@ test('on() conditions: change, ack, comparisons, lists, old_ fields', async () =
         on({ id = "t.0.a", old_val_lt = 5, val_ge = 5 }, function(e) set_state("t.0.cross", e.state.val) end)
         `,
     );
-    const got = (id) => writes.filter((w) => w.id === id).map((w) => w.val);
+    const got = (id: any): any => writes.filter(w => w.id === id).map(w => w.val);
     await host.dispatch('t.0.a', st(3), undefined); // first: change ne fires (no old state)
     await host.dispatch('t.0.a', st(3), st(3)); // same value: ne does not fire
     await host.dispatch('t.0.a', st(12, false), st(3)); // command, not ack: big does not fire; crosses 5
@@ -267,16 +324,19 @@ test('on() conditions: change, ack, comparisons, lists, old_ fields', async () =
     await host.stopAll();
 });
 
-test('on() refuses unknown conditions at load, with the snake_case hint', async () => {
+it('on() refuses unknown conditions at load, with the snake_case hint', async () => {
     const { host, logs } = makeHost();
     assert.equal(await host.load('s.bad1', `on({ id = "t.0.a", valGt = 1 }, function() end)`), false);
-    assert.ok(logs.some((l) => l.includes('unknown condition "valGt" (did you mean "val_gt"?)')), logs.join('\n'));
+    assert.ok(
+        logs.some(l => l.includes('unknown condition "valGt" (did you mean "val_gt"?)')),
+        logs.join('\n'),
+    );
     assert.equal(await host.load('s.bad2', `on({ id = "t.0.a", change = "maybe" }, function() end)`), false);
     assert.equal(await host.load('s.bad3', `on({ change = "ne" }, function() end)`), false);
     assert.deepEqual(host.patterns(), []);
 });
 
-test('set_timeout fires once, set_interval repeats, clear_timer stops it', async () => {
+it('set_timeout fires once, set_interval repeats, clear_timer stops it', async () => {
     const { host, writes } = makeHost();
     await host.load(
         's.timers',
@@ -294,27 +354,27 @@ test('set_timeout fires once, set_interval repeats, clear_timer stops it', async
         `,
     );
     await sleep(550);
-    const got = (id) => writes.filter((w) => w.id === id).map((w) => w.val);
+    const got = (id: any): any => writes.filter(w => w.id === id).map(w => w.val);
     assert.deepEqual(got('t.0.once'), [1]);
     assert.deepEqual(got('t.0.tick'), [1, 2, 3]);
     assert.deepEqual(got('t.0.never'), []);
-    assert.equal(host.scripts.get('s.timers').timers.size, 0, 'finished and cleared timers are released');
+    assert.equal((host as any).scripts.get('s.timers').timers.size, 0, 'finished and cleared timers are released');
     await host.stopAll();
 });
 
-test('clear_timer with a nil id (the self-reference trap) is an error, not silently ignored', async () => {
+it('clear_timer with a nil id (the self-reference trap) is an error, not silently ignored', async () => {
     const { host, writes, logs } = makeHost();
-    await host.load(
-        's.trap',
-        `local iv = set_interval(function() set_state("t.0.trap", 1); clear_timer(iv) end, 100)`,
-    );
+    await host.load('s.trap', `local iv = set_interval(function() set_state("t.0.trap", 1); clear_timer(iv) end, 100)`);
     await sleep(350);
-    assert.ok(logs.some((l) => /clear_timer: expected a timer id, got nil/.test(l)), logs.join('\n'));
+    assert.ok(
+        logs.some(l => /clear_timer: expected a timer id, got nil/.test(l)),
+        logs.join('\n'),
+    );
     await host.stopAll();
     assert.ok(writes.length >= 1);
 });
 
-test('timers stop with the script; a runaway timer handler is stopped by the CPU limit', async () => {
+it('timers stop with the script; a runaway timer handler is stopped by the CPU limit', async () => {
     const { host, writes, problems } = makeHost({ cpuMs: 50 });
     await host.load('s.iv', `set_interval(function() set_state("t.0.iv", 1) end, 100)`);
     await sleep(250);
@@ -325,16 +385,16 @@ test('timers stop with the script; a runaway timer handler is stopped by the CPU
 
     await host.load('s.spin', `set_timeout(function() while true do end end, 10)`);
     await sleep(300);
-    assert.equal(host.scripts.get('s.spin').running, false);
-    assert.ok(problems.some((p) => p.id === 's.spin' && /limit exceeded/.test(p.reason)));
+    assert.equal((host as any).scripts.get('s.spin').running, false);
+    assert.ok(problems.some(p => p.id === 's.spin' && /limit exceeded/.test(p.reason)));
 });
 
-test('send_to passes instance, command and a plain message; bad instance is an error', async () => {
+it('send_to passes instance, command and a plain message; bad instance is an error', async () => {
     const { host, sends, logs } = makeHost();
     await host.load('s.send', `send_to("telegram.0", "send", { text = "hi", n = 2 })`);
     assert.deepEqual(sends, [{ instance: 'telegram.0', command: 'send', message: { text: 'hi', n: 2 } }]);
     assert.equal(await host.load('s.send2', `send_to("telegram", "send", "x")`), false);
-    assert.ok(logs.some((l) => l.includes('is not an instance like "telegram.0"')));
+    assert.ok(logs.some(l => l.includes('is not an instance like "telegram.0"')));
     await host.stopAll();
 });
 
@@ -349,7 +409,7 @@ const TREE = {
     'enum.functions.light': { type: 'enum', common: { name: 'Light', members: ['hm.0.dev1.ch1'] } },
 };
 
-test('the event carries name, common, channel, device and enums', async () => {
+it('the event carries name, common, channel, device and enums', async () => {
     const { host, writes, info } = makeHost(undefined, { objects: TREE });
     await info.load();
     await host.load(
@@ -360,14 +420,11 @@ test('the event carries name, common, channel, device and enums', async () => {
         end)`,
     );
     await host.dispatch('hm.0.dev1.ch1.level', { val: 40, ack: true }, null);
-    assert.equal(
-        writes[0].val,
-        'Level|%|hm.0.dev1.ch1|Ceiling light|hm.0.dev1|Dimmer box|Living room+Light|2',
-    );
+    assert.equal(writes[0].val, 'Level|%|hm.0.dev1.ch1|Ceiling light|hm.0.dev1|Dimmer box|Living room+Light|2');
     await host.stopAll();
 });
 
-test('enum triggers: subscribe to the members, fire for members only, follow enum changes', async () => {
+it('enum triggers: subscribe to the members, fire for members only, follow enum changes', async () => {
     const { host, writes, info } = makeHost(undefined, { objects: TREE });
     await info.load();
     await host.load(
@@ -380,7 +437,7 @@ test('enum triggers: subscribe to the members, fire for members only, follow enu
     await host.dispatch('hm.0.dev1.ch1.level', { val: 1, ack: true }, null);
     await host.dispatch('hm.0.dev1.ch1.level', { val: 2, ack: false }, null); // ack condition fails
     await host.dispatch('hm.0.kitchen.temp', { val: 20, ack: true }, null);
-    const got = (id) => writes.filter((w) => w.id === id).map((w) => w.val);
+    const got = (id: any): any => writes.filter(w => w.id === id).map(w => w.val);
     assert.deepEqual(got('t.0.room'), ['hm.0.dev1.ch1.level']);
     assert.deepEqual(got('t.0.light'), ['hm.0.dev1.ch1.level', 'hm.0.dev1.ch1.level']);
     assert.deepEqual(got('t.0.kitchen'), ['hm.0.kitchen.temp']);
@@ -396,20 +453,23 @@ test('enum triggers: subscribe to the members, fire for members only, follow enu
     await host.stopAll();
 });
 
-test('enum triggers: an unknown enum or a bad key stops the script at start', async () => {
+it('enum triggers: an unknown enum or a bad key stops the script at start', async () => {
     const { host, logs, info } = makeHost(undefined, { objects: TREE });
     await info.load();
     assert.equal(await host.load('s.e1', `on({ enum_name = "Livingroom" }, function() end)`), false);
-    assert.ok(logs.some((l) => l.includes('no enum matches "Livingroom"')), logs.join('\n'));
+    assert.ok(
+        logs.some(l => l.includes('no enum matches "Livingroom"')),
+        logs.join('\n'),
+    );
     assert.equal(await host.load('s.e2', `on({ id = "x", channelName = "y" }, function() end)`), false);
-    assert.ok(logs.some((l) => l.includes('did you mean "channel_name"')));
+    assert.ok(logs.some(l => l.includes('did you mean "channel_name"')));
     await host.stopAll();
 });
 
-test('astro schedules: armed for the next event, re-armed after it runs, refused without a location', async () => {
-    const armed = [];
+it('astro schedules: armed for the next event, re-armed after it runs, refused without a location', async () => {
+    const armed: any[] = [];
     const timers = {
-        setTimeout: (fn, ms) => armed.push({ fn, ms }) && armed.length,
+        setTimeout: (fn: any, ms: any) => armed.push({ fn, ms }) && armed.length,
         clearTimeout: () => {},
         setInterval,
         clearInterval,
@@ -418,32 +478,41 @@ test('astro schedules: armed for the next event, re-armed after it runs, refused
     const { host, writes, logs } = makeHost(undefined, { location, timers });
     const before = Date.now();
     assert.equal(
-        await host.load('s.astro', `schedule({ astro = "sunset", shift = 15 }, function() set_state("t.0.dusk", true) end)`),
+        await host.load(
+            's.astro',
+            `schedule({ astro = "sunset", shift = 15 }, function() set_state("t.0.dusk", true) end)`,
+        ),
         true,
     );
     assert.equal(armed.length, 1);
     const at = before + armed[0].ms;
     const sunset = SunCalc.getTimes(new Date(at), location.latitude, location.longitude).sunset.getTime() + 15 * 60_000;
-    assert.ok(Math.abs(at - sunset) < 2000, `armed for ${new Date(at).toISOString()}, sunset+15 ${new Date(sunset).toISOString()}`);
+    assert.ok(
+        Math.abs(at - sunset) < 2000,
+        `armed for ${new Date(at).toISOString()}, sunset+15 ${new Date(sunset).toISOString()}`,
+    );
     assert.ok(armed[0].ms > 0 && armed[0].ms < 2 * 86_400_000);
 
     armed[0].fn();
     await sleep(50);
-    assert.deepEqual(writes.map((w) => w.id), ['t.0.dusk']);
+    assert.deepEqual(
+        writes.map(w => w.id),
+        ['t.0.dusk'],
+    );
     assert.equal(armed.length, 2, 're-armed for the next day');
     assert.ok(armed[1].ms > 12 * 3_600_000, 'next run is about a day later');
 
     assert.equal(await host.load('s.a2', `schedule({ astro = "sundown" }, function() end)`), false);
-    assert.ok(logs.some((l) => l.includes('astro must be one of')));
+    assert.ok(logs.some(l => l.includes('astro must be one of')));
     await host.stopAll();
 
     const bare = makeHost();
     assert.equal(await bare.host.load('s.a3', `schedule({ astro = "sunset" }, function() end)`), false);
-    assert.ok(bare.logs.some((l) => l.includes('need latitude and longitude')));
+    assert.ok(bare.logs.some(l => l.includes('need latitude and longitude')));
     await bare.host.stopAll();
 });
 
-test('get_object reads type and common; system objects are refused', async () => {
+it('get_object reads type and common; system objects are refused', async () => {
     const { host, writes, logs } = makeHost(undefined, { objects: TREE });
     await host.load(
         's.obj',
@@ -451,13 +520,16 @@ test('get_object reads type and common; system objects are refused', async () =>
          set_state("t.0.o", o.type .. "|" .. o.common.role .. "|" .. tostring(o.native))
          set_state("t.0.none", tostring(get_object("hm.0.nothing")))`,
     );
-    assert.deepEqual(writes.map((w) => w.val), ['state|level.dimmer|nil', 'nil']);
+    assert.deepEqual(
+        writes.map(w => w.val),
+        ['state|level.dimmer|nil', 'nil'],
+    );
     assert.equal(await host.load('s.sys', `get_object("system.user.admin")`), false);
-    assert.ok(logs.some((l) => l.includes('system objects are not readable')));
+    assert.ok(logs.some(l => l.includes('system objects are not readable')));
     await host.stopAll();
 });
 
-test('create_state: below this instance or 0_userdata.0 only, never changes what exists', async () => {
+it('create_state: below this instance or 0_userdata.0 only, never changes what exists', async () => {
     const objects = { 'luascript.0.exists': { type: 'state', common: { name: 'old' } } };
     const { host, writes, logs, created } = makeHost(undefined, { objects });
     await host.load(
@@ -466,7 +538,10 @@ test('create_state: below this instance or 0_userdata.0 only, never changes what
          set_state("t.0.b", tostring(create_state("0_userdata.0.lamp", false, { role = "switch", name = "Lamp" })))
          set_state("t.0.c", tostring(create_state("exists", 5)))`,
     );
-    assert.deepEqual(writes.map((w) => w.val), ['true', 'true', 'false']);
+    assert.deepEqual(
+        writes.map(w => w.val),
+        ['true', 'true', 'false'],
+    );
     assert.deepEqual(created[0], {
         id: 'luascript.0.counter',
         common: { type: 'number', name: 'counter', role: 'state', read: true, write: true },
@@ -476,15 +551,15 @@ test('create_state: below this instance or 0_userdata.0 only, never changes what
     assert.equal(objects['luascript.0.exists'].common.name, 'old');
 
     assert.equal(await host.load('s.c2', `create_state("hm.0.foo", 1)`), false);
-    assert.ok(logs.some((l) => l.includes('only below 0_userdata.0 or luascript.0')));
+    assert.ok(logs.some(l => l.includes('only below 0_userdata.0 or luascript.0')));
     assert.equal(await host.load('s.c3', `create_state("x", 1, { colour = "red" })`), false);
-    assert.ok(logs.some((l) => l.includes('unknown common key "colour"')));
+    assert.ok(logs.some(l => l.includes('unknown common key "colour"')));
     assert.equal(await host.load('s.c4', `create_state("a..b", 1)`), false);
-    assert.ok(logs.some((l) => l.includes('is not a valid state id')));
+    assert.ok(logs.some(l => l.includes('is not a valid state id')));
     await host.stopAll();
 });
 
-test('get_astro gives today in seconds, shifted; refused without a location', async () => {
+it('get_astro gives today in seconds, shifted; refused without a location', async () => {
     const location = { latitude: 55.95, longitude: -3.19 };
     const { host, writes } = makeHost(undefined, { location });
     await host.load(
@@ -502,15 +577,18 @@ test('get_astro gives today in seconds, shifted; refused without a location', as
     await host.stopAll();
     const bare = makeHost();
     assert.equal(await bare.host.load('s.sun2', `get_astro("sunset")`), false);
-    assert.ok(bare.logs.some((l) => l.includes('get_astro: astro times need latitude')));
+    assert.ok(bare.logs.some(l => l.includes('get_astro: astro times need latitude')));
 });
 
-test('SECRETS: off by default, read-only, a missing name or field is an error', async () => {
+it('SECRETS: off by default, read-only, a missing name or field is an error', async () => {
     const off = makeHost();
     assert.equal(await off.host.load('s.s0', `local x = SECRETS.Camera.password`), false);
-    assert.ok(off.logs.some((l) => l.includes('switched off in the instance settings')));
+    assert.ok(off.logs.some(l => l.includes('switched off in the instance settings')));
 
-    const secrets = new Map([['Camera', { login: 'cam', password: 'pw1' }], ['Mail', { key: 'k' }]]);
+    const secrets = new Map([
+        ['Camera', { login: 'cam', password: 'pw1' }],
+        ['Mail', { key: 'k' }],
+    ]);
     const { host, writes, logs } = makeHost(undefined, { secrets });
     await host.load('s.s1', `set_state("t.0.s", SECRETS.Camera.login .. ":" .. SECRETS.Camera.password)`);
     assert.equal(writes[0].val, 'cam:pw1');
@@ -525,12 +603,15 @@ test('SECRETS: off by default, read-only, a missing name or field is an error', 
         [`SECRETS.New = {}`, 'SECRETS is read-only'],
     ]) {
         assert.equal(await host.load('s.bad', src), false, src);
-        assert.ok(logs.some((l) => l.includes(msg)), `${src}: ${msg}`);
+        assert.ok(
+            logs.some(l => l.includes(msg)),
+            `${src}: ${msg}`,
+        );
     }
     await host.stopAll();
 });
 
-test('json: decode to tables (nulls become nil, lists count from 1), encode back, errors name json', async () => {
+it('json: decode to tables (nulls become nil, lists count from 1), encode back, errors name json', async () => {
     const { host, writes, logs } = makeHost();
     await host.load(
         's.json',
@@ -540,24 +621,24 @@ test('json: decode to tables (nulls become nil, lists count from 1), encode back
          set_state("t.0.empty", json.encode({}))
          set_state("t.0.scalar", tostring(json.decode("5")) .. "|" .. json.encode("q"))`,
     );
-    const got = Object.fromEntries(writes.map((w) => [w.id, w.val]));
+    const got = Object.fromEntries(writes.map(w => [w.id, w.val]));
     assert.equal(got['t.0.d'], '1|10|nil|30|y|nil');
     assert.deepEqual(JSON.parse(got['t.0.e']), { name: 'x', items: [1, 2, 3] });
     assert.equal(got['t.0.empty'], '{}');
     assert.equal(got['t.0.scalar'], '5|"q"');
     assert.equal(await host.load('s.j2', `json.decode("{bad")`), false);
-    assert.ok(logs.some((l) => l.includes('json.decode:')));
+    assert.ok(logs.some(l => l.includes('json.decode:')));
     assert.equal(await host.load('s.j3', `json.decode(nil)`), false);
-    assert.ok(logs.some((l) => l.includes('json.decode: expected text, got nil')));
+    assert.ok(logs.some(l => l.includes('json.decode: expected text, got nil')));
     await host.stopAll();
 });
 
-test('schedule returns an id; clear_schedule stops a cron and an astro job', async () => {
-    const armed = [];
-    const cleared = [];
+it('schedule returns an id; clear_schedule stops a cron and an astro job', async () => {
+    const armed: any[] = [];
+    const cleared: any[] = [];
     const timers = {
-        setTimeout: (fn, ms) => armed.push({ fn, ms }) && armed.length,
-        clearTimeout: (h) => cleared.push(h),
+        setTimeout: (fn: any, ms: any) => armed.push({ fn, ms }) && armed.length,
+        clearTimeout: (h: any) => cleared.push(h),
         setInterval,
         clearInterval,
     };
@@ -575,17 +656,21 @@ test('schedule returns an id; clear_schedule stops a cron and an astro job', asy
          set_state("t.0.ids", tostring(job) .. "," .. tostring(sun))
          clear_schedule(sun)`,
     );
-    assert.equal(writes.find((w) => w.id === 't.0.ids').val, '1,2');
+    assert.equal(writes.find(w => w.id === 't.0.ids').val, '1,2');
     assert.deepEqual(cleared, [1], 'the astro timer was cleared');
     await sleep(2300);
-    assert.deepEqual(writes.filter((w) => w.id === 't.0.tick').map((w) => w.val), [1], 'cron ran once, then was cleared');
-    assert.equal(host.scripts.get('s.sch').crons.size, 0);
+    assert.deepEqual(
+        writes.filter(w => w.id === 't.0.tick').map(w => w.val),
+        [1],
+        'cron ran once, then was cleared',
+    );
+    assert.equal((host as any).scripts.get('s.sch').crons.size, 0);
     assert.equal(await host.load('s.bad', `clear_schedule(nil)`), false);
-    assert.ok(logs.some((l) => l.includes('clear_schedule: expected a schedule id, got nil')));
+    assert.ok(logs.some(l => l.includes('clear_schedule: expected a schedule id, got nil')));
     await host.stopAll();
 });
 
-test('get_astro takes a day offset', async () => {
+it('get_astro takes a day offset', async () => {
     const { host, writes } = makeHost(undefined, { location: { latitude: 55.95, longitude: -3.19 } });
     await host.load('s.days', `set_state("t.0.diff", get_astro("sunset", 0, 1) - get_astro("sunset"))`);
     const d = writes[0].val;

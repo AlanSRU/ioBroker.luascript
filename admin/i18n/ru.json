@@ -1,0 +1,8 @@
+{
+    "Allow scripts to read the credentials": "Разрешить сценариям читать учетные данные",
+    "CPU time per run (ms)": "Время процессора на запуск (мс)",
+    "Every script runs in its own Lua state. A script that exceeds either limit is stopped, and its scriptProblem state is set.": "Каждый скрипт выполняется в своем собственном состоянии Lua. Сценарий, превышающий любой из пределов, останавливается, и устанавливается его состояние scriptProblem.",
+    "How long a handler, schedule or script body may run before it is stopped. Waiting for get_state() is not counted.": "Как долго может работать обработчик, расписание или тело сценария, прежде чем он будет остановлен. Ожидание get_state() не учитывается.",
+    "Memory per script (MB)": "Память на сценарий (МБ)",
+    "Off by default: scripts then cannot read the central credential store. On: SECRETS.Name.field gives the decrypted value.": "По умолчанию отключено: сценарии не могут читать центральное хранилище учетных данных. Включено: поле SECRETS.Name.поле содержит расшифрованное значение."
+}

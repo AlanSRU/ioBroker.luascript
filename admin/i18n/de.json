@@ -1,0 +1,8 @@
+{
+    "Allow scripts to read the credentials": "Erlauben Sie Skripten, die Anmeldeinformationen zu lesen",
+    "CPU time per run (ms)": "CPU-Zeit pro Lauf (ms)",
+    "Every script runs in its own Lua state. A script that exceeds either limit is stopped, and its scriptProblem state is set.": "Jedes Skript läuft in seinem eigenen Lua-Status. Ein Skript, das einen dieser Grenzwerte überschreitet, wird gestoppt und sein scriptProblem-Status wird festgelegt.",
+    "How long a handler, schedule or script body may run before it is stopped. Waiting for get_state() is not counted.": "Gibt an, wie lange ein Handler, Zeitplan oder Skriptkörper ausgeführt werden darf, bevor er gestoppt wird. Das Warten auf get_state() wird nicht gezählt.",
+    "Memory per script (MB)": "Speicher pro Skript (MB)",
+    "Off by default: scripts then cannot read the central credential store. On: SECRETS.Name.field gives the decrypted value.": "Standardmäßig deaktiviert: Skripte können dann den zentralen Anmeldeinformationsspeicher nicht lesen. Ein: SECRETS.Name.field gibt den entschlüsselten Wert an."
+}

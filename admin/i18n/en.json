@@ -1,0 +1,8 @@
+{
+    "Every script runs in its own Lua state. A script that exceeds either limit is stopped, and its scriptProblem state is set.": "Every script runs in its own Lua state. A script that exceeds either limit is stopped, and its scriptProblem state is set.",
+    "CPU time per run (ms)": "CPU time per run (ms)",
+    "How long a handler, schedule or script body may run before it is stopped. Waiting for get_state() is not counted.": "How long a handler, schedule or script body may run before it is stopped. Waiting for get_state() is not counted.",
+    "Memory per script (MB)": "Memory per script (MB)",
+    "Allow scripts to read the credentials": "Allow scripts to read the credentials",
+    "Off by default: scripts then cannot read the central credential store. On: SECRETS.Name.field gives the decrypted value.": "Off by default: scripts then cannot read the central credential store. On: SECRETS.Name.field gives the decrypted value."
+}

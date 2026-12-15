@@ -1,28 +1,41 @@
-'use strict';
-/**
- * Spike adapter: runs script.lua.* objects (engineType "Lua/lua") in sandboxed Lua states.
+/*
+ * Lua script engine: runs script.lua.* objects (engineType "Lua/lua") in sandboxed Lua states.
  * Limits come from the instance settings (clamped here, not only in the UI).
  */
-const utils = require('@iobroker/adapter-core');
-const { LuaHost } = require('./lib/luaHost');
-const { ObjectInfo } = require('./lib/objectInfo');
+import * as utils from '@iobroker/adapter-core';
+import { LuaHost } from './lib/luaHost';
+import { ObjectInfo, type InfoObject } from './lib/objectInfo';
 
 const PREFIX = 'script.lua.';
 const CREDENTIALS = 'system.credentials.';
 
-/** A number from the settings, kept within [min, max]; the default when it isn't a number */
-function clamp(value, min, max, def) {
+/**
+ * A number from the settings, kept within [min, max]; the default when it isn't a number
+ *
+ * @param value the setting
+ * @param min lowest allowed
+ * @param max highest allowed
+ * @param def used when the setting is not a number
+ */
+function clamp(value: unknown, min: number, max: number, def: number): number {
     const n = Number(value);
     return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : def;
 }
 
-class LuaScript extends utils.Adapter {
-    constructor(options = {}) {
+function message(e: unknown): string {
+    return e instanceof Error ? e.message : String(e);
+}
+
+class Luascript extends utils.Adapter {
+    private luaHost: LuaHost | null = null;
+    private info: ObjectInfo | null = null;
+    private readonly subscribed = new Set<string>();
+    private readonly lastStates = new Map<string, ioBroker.State | null | undefined>();
+    /** Credential name -> decrypted fields, or null when scripts may not read them */
+    private secrets: Map<string, Record<string, unknown>> | null = null;
+
+    public constructor(options: Partial<utils.AdapterOptions> = {}) {
         super({ ...options, name: 'luascript' });
-        this.host = null;
-        this.subscribed = new Set();
-        this.lastStates = new Map();
-        this.secrets = null; // name -> decrypted fields, or null when scripts may not read them
         this.on('ready', this.onReady.bind(this));
         this.on('stateChange', this.onStateChange.bind(this));
         this.on('objectChange', this.onObjectChange.bind(this));
@@ -30,64 +43,74 @@ class LuaScript extends utils.Adapter {
         this.on('unload', this.onUnload.bind(this));
     }
 
-    async onReady() {
+    private async onReady(): Promise<void> {
         const limits = {
             cpuMs: clamp(this.config.cpuMs, 10, 10_000, 200),
             memoryBytes: clamp(this.config.memoryMB, 1, 256, 8) * 1024 * 1024,
         };
-        this.log.info(`limits per script: ${limits.cpuMs} ms CPU per run, ${limits.memoryBytes / 1024 / 1024} MB memory`);
-        const sys = (await this.getForeignObjectAsync('system.config'))?.common || {};
+        this.log.info(
+            `limits per script: ${limits.cpuMs} ms CPU per run, ${limits.memoryBytes / 1024 / 1024} MB memory`,
+        );
+        const sys = (await this.getForeignObjectAsync('system.config'))?.common;
         // the setting may be text; an empty one means "not set", not 0
-        const coord = (v) => (v === '' || v == null ? NaN : Number(v));
-        const location = { latitude: coord(sys.latitude), longitude: coord(sys.longitude) };
+        const coord = (v: unknown): number => (v === '' || v == null ? NaN : Number(v));
+        const location = { latitude: coord(sys?.latitude), longitude: coord(sys?.longitude) };
         if (location.latitude === 0 && location.longitude === 0) {
             // a fresh install has 0/0, which is a placeholder, not a place
             location.latitude = location.longitude = NaN;
         }
-        this.info = new ObjectInfo(
+        const info = new ObjectInfo(
             {
-                getObject: (id) => this.getForeignObjectAsync(id),
-                getEnums: () => this.getForeignObjectsAsync('enum.*', 'enum'),
+                getObject: id => this.getForeignObjectAsync(id),
+                getEnums: () =>
+                    this.getForeignObjectsAsync('enum.*', 'enum') as unknown as Promise<Record<string, InfoObject>>,
             },
-            sys.language || 'en',
+            sys?.language || 'en',
         );
-        await this.info.load();
+        this.info = info;
+        await info.load();
         await this.subscribeForeignObjectsAsync('enum.*');
         if (this.config.enableSecrets === true) {
             await this.loadSecrets();
             await this.subscribeForeignObjectsAsync(`${CREDENTIALS}*`);
         }
-        this.host = new LuaHost(
+        this.luaHost = new LuaHost(
             {
                 setState: (id, val, ack) => {
-                    this.setForeignStateAsync(id, val, ack).catch((e) => this.log.warn(`set_state ${id}: ${e.message}`));
+                    this.setForeignStateAsync(id, val as ioBroker.StateValue, ack).catch(e =>
+                        this.log.warn(`set_state ${id}: ${message(e)}`),
+                    );
                 },
-                getState: (id) => this.getForeignStateAsync(id),
-                info: this.info,
+                getState: id => this.getForeignStateAsync(id),
+                info,
                 namespace: this.namespace,
-                getObject: (id) => this.getForeignObjectAsync(id),
+                getObject: id => this.getForeignObjectAsync(id),
                 createState: async (id, common, initial) => {
                     if (await this.getForeignObjectAsync(id)) {
                         return false; // never change what exists
                     }
-                    await this.setForeignObjectNotExistsAsync(id, { type: 'state', common, native: {} });
+                    await this.setForeignObjectNotExistsAsync(id, {
+                        type: 'state',
+                        common: common as unknown as ioBroker.StateCommon,
+                        native: {},
+                    });
                     if (initial !== undefined) {
-                        await this.setForeignStateAsync(id, initial, true);
+                        await this.setForeignStateAsync(id, initial as ioBroker.StateValue, true);
                     }
                     return true;
                 },
                 secrets: () => this.secrets,
                 location: () => location,
                 log: (level, msg) => this.log[level](msg),
-                sendTo: (instance, command, message) => this.sendTo(instance, command, message),
+                sendTo: (instance, command, msg) => this.sendTo(instance, command, msg as ioBroker.MessagePayload),
                 timers: {
                     setTimeout: (fn, ms) => this.setTimeout(fn, ms),
-                    clearTimeout: (h) => this.clearTimeout(h),
+                    clearTimeout: h => this.clearTimeout(h as ioBroker.Timeout),
                     setInterval: (fn, ms) => this.setInterval(fn, ms),
-                    clearInterval: (h) => this.clearInterval(h),
+                    clearInterval: h => this.clearInterval(h as ioBroker.Interval),
                 },
                 problem: (id, reason) => {
-                    this.setProblem(id, reason).catch((e) => this.log.warn(`scriptProblem ${id}: ${e.message}`));
+                    this.setProblem(id, reason).catch(e => this.log.warn(`scriptProblem ${id}: ${message(e)}`));
                 },
             },
             limits,
@@ -98,11 +121,11 @@ class LuaScript extends utils.Adapter {
             await this.apply(row.id, row.value);
         }
         await this.syncSubscriptions();
-        this.log.info(`${this.host.running().length} Lua script(s) running`);
+        this.log.info(`${this.luaHost.running().length} Lua script(s) running`);
     }
 
     /** The central credential store, decrypted, as the scripts' SECRETS (only when switched on) */
-    async loadSecrets() {
+    private async loadSecrets(): Promise<void> {
         this.secrets = new Map();
         try {
             for (const entry of await utils.Credentials.listCredentials(this)) {
@@ -110,33 +133,46 @@ class LuaScript extends utils.Adapter {
             }
             this.log.info(`${this.secrets.size} credential(s) readable by scripts as SECRETS`);
         } catch (e) {
-            this.log.warn(`cannot read the credentials: ${e.message}`);
+            this.log.warn(`cannot read the credentials: ${message(e)}`);
         }
     }
 
-    async updateSecret(id) {
+    private async updateSecret(id: string): Promise<void> {
+        if (!this.secrets) {
+            return;
+        }
         const name = id.substring(CREDENTIALS.length);
         try {
-            this.secrets.set(name, Object.freeze({ ...(await utils.Credentials.getCredentials(this, id)).values }));
+            const cred = await utils.Credentials.getCredentials(this, id);
+            this.secrets.set(name, Object.freeze({ ...cred.values }));
         } catch {
             this.secrets.delete(name); // deleted, or unreadable
         }
     }
 
-    /** Is this script object ours to run? */
-    isMine(obj) {
+    /**
+     * Is this script object ours to run?
+     *
+     * @param obj a script object, or null when deleted
+     */
+    private isMine(obj: ioBroker.Object | null | undefined): obj is ioBroker.ScriptObject {
         return (
             obj?.type === 'script' &&
-            obj.common?.engineType === 'Lua/lua' &&
+            // String(): @iobroker/types 8.0.0 still lists only the javascript adapter's engine types;
+            // js-controller#3733 opens the list in the next types release
+            String(obj.common?.engineType) === 'Lua/lua' &&
             obj.common?.engine === `system.adapter.${this.namespace}`
         );
     }
 
-    async apply(id, obj) {
+    private async apply(id: string, obj: ioBroker.Object | null | undefined): Promise<void> {
+        if (!this.luaHost) {
+            return;
+        }
         if (this.isMine(obj) && obj.common.enabled === true) {
-            await this.host.load(id, obj.common.source || '');
+            await this.luaHost.load(id, obj.common.source || '');
         } else {
-            await this.host.unload(id);
+            await this.luaHost.unload(id);
             if (!this.isMine(obj)) {
                 // deleted, or handed to another engine: its problem state goes too
                 await this.delObjectAsync(this.problemId(id)).catch(() => {});
@@ -146,12 +182,16 @@ class LuaScript extends utils.Adapter {
         }
     }
 
-    /** `scriptProblem.<id below script.lua.>`, as the javascript adapter names it */
-    problemId(scriptId) {
+    /**
+     * `scriptProblem.<id below script.lua.>`, as the javascript adapter names it
+     *
+     * @param scriptId the script
+     */
+    private problemId(scriptId: string): string {
         return `scriptProblem.${scriptId.substring(PREFIX.length)}`;
     }
 
-    async setProblem(scriptId, reason) {
+    private async setProblem(scriptId: string, reason: string | null): Promise<void> {
         const id = this.problemId(scriptId);
         await this.setObjectNotExistsAsync(id, {
             type: 'state',
@@ -169,8 +209,8 @@ class LuaScript extends utils.Adapter {
         await this.setState(id, !!reason, true);
     }
 
-    async onObjectChange(id, obj) {
-        if (!this.host) {
+    private async onObjectChange(id: string, obj: ioBroker.Object | null | undefined): Promise<void> {
+        if (!this.luaHost || !this.info) {
             return;
         }
         if (id.startsWith(CREDENTIALS) && this.secrets) {
@@ -190,31 +230,40 @@ class LuaScript extends utils.Adapter {
         await this.syncSubscriptions();
     }
 
-    /** Commands from the editor tab (same names as the python adapter's tab uses) */
-    async onMessage(obj) {
+    /**
+     * Commands from the editor tab (same names as the python adapter's tab uses)
+     *
+     * @param obj the message
+     */
+    private async onMessage(obj: ioBroker.Message): Promise<void> {
         if (!obj?.command) {
             return;
         }
-        const reply = (result) => obj.callback && this.sendTo(obj.from, obj.command, result, obj.callback);
+        const reply = (result: ioBroker.MessagePayload): void => {
+            if (obj.callback) {
+                this.sendTo(obj.from, obj.command, result, obj.callback);
+            }
+        };
+        const msg = (obj.message ?? {}) as { id?: unknown; source?: unknown };
         try {
-            if (!this.host) {
+            if (!this.luaHost) {
                 throw new Error('not ready');
             }
             switch (obj.command) {
                 case 'listScripts':
-                    return reply(this.host.running());
+                    return reply(this.luaHost.running());
                 case 'reloadScript': {
-                    const id = String(obj.message?.id || '');
+                    const id = typeof msg.id === 'string' ? msg.id : '';
                     if (!id.startsWith(PREFIX)) {
                         throw new Error(`not a Lua script: ${id}`);
                     }
                     await this.apply(id, await this.getForeignObjectAsync(id));
                     await this.syncSubscriptions();
-                    return reply({ ok: true, running: this.host.running().includes(id) });
+                    return reply({ ok: true, running: this.luaHost.running().includes(id) });
                 }
                 case 'checkScript': {
-                    const found = await this.host.check(obj.message?.source ?? '');
-                    const problems = found.map((p) => ({
+                    const found = await this.luaHost.check(typeof msg.source === 'string' ? msg.source : '');
+                    const problems = found.map(p => ({
                         message: p.message,
                         line: p.line,
                         column: 1,
@@ -228,13 +277,16 @@ class LuaScript extends utils.Adapter {
                     return reply({ error: `unknown command: ${obj.command}` });
             }
         } catch (e) {
-            reply({ error: e.message });
+            reply({ error: message(e) });
         }
     }
 
     /** Subscribe to exactly the patterns running scripts listen to */
-    async syncSubscriptions() {
-        const wanted = new Set(this.host.patterns());
+    private async syncSubscriptions(): Promise<void> {
+        if (!this.luaHost) {
+            return;
+        }
+        const wanted = new Set(this.luaHost.patterns());
         for (const p of this.subscribed) {
             if (!wanted.has(p)) {
                 await this.unsubscribeForeignStatesAsync(p);
@@ -249,27 +301,31 @@ class LuaScript extends utils.Adapter {
         }
     }
 
-    onStateChange(id, state) {
-        if (!this.host) {
+    private onStateChange(id: string, state: ioBroker.State | null | undefined): void {
+        const host = this.luaHost;
+        if (!host) {
             return;
         }
         const old = this.lastStates.get(id);
         this.lastStates.set(id, state);
-        const before = this.host.running().length;
-        this.host
-            .dispatch(id, state, old)
+        const before = host.running().length;
+        host.dispatch(
+            id,
+            state as unknown as Record<string, unknown> | null,
+            old as unknown as Record<string, unknown> | null,
+        )
             .then(() => {
                 // a script stopped for exceeding its limits drops its triggers
-                if (this.host && this.host.running().length !== before) {
+                if (this.luaHost && this.luaHost.running().length !== before) {
                     return this.syncSubscriptions();
                 }
             })
-            .catch((e) => this.log.warn(`dispatch ${id}: ${e.message}`));
+            .catch(e => this.log.warn(`dispatch ${id}: ${message(e)}`));
     }
 
-    onUnload(callback) {
-        const host = this.host;
-        this.host = null;
+    private onUnload(callback: () => void): void {
+        const host = this.luaHost;
+        this.luaHost = null;
         this.secrets = null;
         Promise.resolve(host?.stopAll())
             .catch(() => {})
@@ -278,7 +334,9 @@ class LuaScript extends utils.Adapter {
 }
 
 if (require.main !== module) {
-    module.exports = (options) => new LuaScript(options);
+    // Export the constructor in compact mode
+    module.exports = (options: Partial<utils.AdapterOptions> | undefined) => new Luascript(options);
 } else {
-    (() => new LuaScript())();
+    // otherwise start the instance directly
+    (() => new Luascript())();
 }

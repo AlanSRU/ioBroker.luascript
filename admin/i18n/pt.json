@@ -1,0 +1,8 @@
+{
+    "Allow scripts to read the credentials": "Permitir que scripts leiam as credenciais",
+    "CPU time per run (ms)": "Tempo de CPU por execução (ms)",
+    "Every script runs in its own Lua state. A script that exceeds either limit is stopped, and its scriptProblem state is set.": "Cada script é executado em seu próprio estado Lua. Um script que excede qualquer um dos limites é interrompido e seu estado scriptProblem é definido.",
+    "How long a handler, schedule or script body may run before it is stopped. Waiting for get_state() is not counted.": "Quanto tempo um manipulador, agendamento ou corpo de script pode ser executado antes de ser interrompido. A espera por get_state() não é contada.",
+    "Memory per script (MB)": "Memória por script (MB)",
+    "Off by default: scripts then cannot read the central credential store. On: SECRETS.Name.field gives the decrypted value.": "Desativado por padrão: os scripts não poderão ler o armazenamento central de credenciais. Ativado: SECRETS.Name.field fornece o valor descriptografado."
+}
