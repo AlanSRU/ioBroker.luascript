@@ -147,3 +147,6 @@ Build it with `npm run build` (installs and builds `src-admin`, output in `admin
 
 MIT. The editor tab in `src-admin/` is derived from ioBroker.python and keeps its MIT licence
 (`src-admin/LICENSE`).
+
+The icon is the [Lua logo](https://www.lua.org/images/), unmodified. Graphic design by Alexandre
+Nakonechnyj, © 1998 Lua.org, free to use under the terms on that page.
