@@ -116,6 +116,26 @@ function dropNulls(v: unknown): unknown {
     return v;
 }
 
+/** Whether the installed wasmoon's `setTimeout(undefined)` forgets the CPU hook without freeing it; checked once */
+let forgetsHook: boolean | undefined;
+
+/**
+ * Switch off the CPU hook of a thread. wasmoon 1.16.0's `setTimeout(undefined)` drops the hook without removing it
+ * from the WebAssembly function table, which leaks about 1.5 KB per run in the adapter process (60,000 runs:
+ * 94 MB instead of 5 MB). Fixed upstream in ceifa/wasmoon#166, not released yet; a wasmoon with the fix frees the
+ * hook itself, so it is only freed here when the installed version does not.
+ *
+ * @param th the thread whose hook goes
+ */
+function clearCpuHook(th: Thread): void {
+    const pointer = (th as unknown as { hookFunctionPointer?: number }).hookFunctionPointer;
+    th.setTimeout(undefined);
+    forgetsHook ??= !String(Object.getPrototypeOf(th).setTimeout).includes('removeFunction');
+    if (pointer && forgetsHook) {
+        th.lua.module.removeFunction(pointer);
+    }
+}
+
 /**
  * Copy into plain data so nothing JS-side (prototypes, functions) is reachable from Lua.
  * Nulls are dropped: wasmoon's table conversion (enableProxy: false) crashes on a null value
@@ -785,7 +805,7 @@ class LuaScript {
                 try {
                     res = th.resume(n);
                 } finally {
-                    th.setTimeout(undefined);
+                    clearCpuHook(th);
                 }
                 n = 0;
                 if (res.result !== LuaReturn.Yield) {

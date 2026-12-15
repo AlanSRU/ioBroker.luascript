@@ -715,3 +715,31 @@ it('a bare name means a state below this instance, as create_state puts it there
     assert.ok(host.patterns().includes('luascript.0.visitors'));
     await host.stopAll();
 });
+
+it('every CPU hook added to the WebAssembly table is removed again (wasmoon 1.16.0 leak)', async () => {
+    const { host, writes } = makeHost({}, { states: { 't.0.level': { val: 1, ack: true, q: 0, lc: null } } });
+    await host.load(
+        's.hooks',
+        `on("t.0.in", function(e) set_state("t.0.out", get_state("t.0.level").val + e.state.val, true) end)`,
+    );
+    const module = (host as any).scripts.get('s.hooks').engine.global.lua.module;
+    let added = 0;
+    let removed = 0;
+    const add = module.addFunction;
+    const remove = module.removeFunction;
+    module.addFunction = (...a: unknown[]) => {
+        added++;
+        return add(...a);
+    };
+    module.removeFunction = (...a: unknown[]) => {
+        removed++;
+        return remove(...a);
+    };
+    for (let i = 0; i < 50; i++) {
+        await host.dispatch('t.0.in', { val: i, ack: true }, null);
+    }
+    assert.equal(writes.length, 50);
+    assert.ok(added >= 100, `a hook per resume, two resumes per run (got ${added})`);
+    assert.equal(removed, added);
+    await host.stopAll();
+});
