@@ -841,4 +841,21 @@ describe('review round 1', () => {
         assert.equal(problems.at(-1)?.id, 's.wall');
         await host.stopAll();
     });
+
+    it('a pcall around slow code cannot catch its way past the CPU limit', async () => {
+        const { host, problems } = makeHost({ cpuMs: 100 });
+        await host.load(
+            's.pcall',
+            `on("t.0.in", function()
+                local t = os.clock()
+                while os.clock() - t < 3 do pcall(function() for i = 1, 1e12 do end end) end
+            end)`,
+        );
+        const t0 = Date.now();
+        await host.dispatch('t.0.in', { val: 1 }, null);
+        assert.ok(Date.now() - t0 < 1_000, `held the event loop for ${Date.now() - t0} ms`);
+        assert.equal(problems.at(-1)?.id, 's.pcall');
+        assert.deepEqual(host.running(), []);
+        await host.stopAll();
+    });
 });

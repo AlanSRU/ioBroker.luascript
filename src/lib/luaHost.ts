@@ -352,8 +352,9 @@ const API = `
     __host_timer, __host_clear = nil, nil
     __host_object, __host_create, __host_astro, __host_secret = nil, nil, nil, nil
     -- Database reads come back as a token. wait() hands it to the host's runner with a yield it recognises by
-    -- NONCE; the runner resumes with ok, value. Anything else resuming it (a script's own coroutine caught the
-    -- yield) is an error, and no host promise ever reaches Lua.
+    -- NONCE; the runner resumes with ok, value, and no host promise ever reaches Lua. Called inside a coroutine
+    -- of the script, the yield goes to that coroutine instead and the read is never answered (it counts
+    -- towards the pending-read cap until the script stops); if the script resumes it, that is an error.
     local NONCE, yield = __host_nonce, coroutine.yield
     __host_nonce = nil
     local function wait(token)
@@ -656,6 +657,9 @@ class LuaScript {
         const lua = g.lua;
         this.hookPtr = lua.module.addFunction((L: number) => {
             if (Date.now() > this.cpuDeadline) {
+                // check every instruction from now on: a pcall around the slow code catches this error, and the
+                // next instruction must raise it again, or the script could catch its way past the limit forever
+                lua.lua_sethook(L, this.hookPtr, LuaEventMasks.Count, 1);
                 lua.lua_pushstring(L, `timeout exceeded: more than ${cpuMs} ms of CPU in one go`);
                 lua.lua_error(L);
             }
