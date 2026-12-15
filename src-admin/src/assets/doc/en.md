@@ -128,6 +128,11 @@ end
 - `set_state(id, val, ack)` writes a state. Leave `ack` out (or `false`) to send a command, `true`
   to report a value.
 
+A bare name such as `"visitors"` means a state below the running instance (`luascript.0.visitors`
+on instance 0), in `get_state`, `set_state`, `get_object`, `on` and `create_state` alike. An id that
+starts with an instance (`hue.0.…`, `0_userdata.0.…`, `alias.0.…`) is used as it is. Patterns with
+`*` are never changed, so `on("*.temperature", fn)` still matches across the whole system.
+
 The `{}` button in the toolbar opens the state picker and inserts the id at the caret.
 
 ### Objects

@@ -197,6 +197,12 @@ interface RegisteredTrigger extends Trigger {
 }
 
 /**
+ * An id that already names its owner: an adapter instance (`hue.0.…`, `0_userdata.0.…`, `alias.0.…`)
+ * or a system tree. Anything else is a bare name below the running instance.
+ */
+const FULL_ID = /^(?:[^.]+\.\d+(?:\.|$)|(?:system|enum|script)\.)/;
+
+/**
  * Turn the first argument of on() into patterns plus a test. A string fires on every write; a table
  * carries `id` (a pattern or a list of them) and conditions. Unknown names are refused here, at load,
  * rather than becoming a trigger that silently fires on everything.
@@ -506,13 +512,23 @@ class LuaScript {
         if (id.startsWith('0_userdata.0.') || id.startsWith(`${ns}.`)) {
             return id;
         }
-        if (/^[^.]+\.\d+\./.test(id)) {
+        if (FULL_ID.test(id)) {
             throw new Error(`create_state: only below 0_userdata.0 or ${ns} ("${id}")`);
         }
         if (!id || id.startsWith('.') || id.endsWith('.') || id.includes('..') || /[*?[\]"'`,;\s]/.test(id)) {
             throw new Error(`create_state: "${id}" is not a valid state id`);
         }
         return `${ns}.${id}`;
+    }
+
+    /**
+     * get_state, set_state, get_object and on() ids: a bare name means a state below this instance, as
+     * create_state puts it there. Patterns with wildcards are left alone ("*.temperature" stays global).
+     *
+     * @param id what the script gave
+     */
+    private fullId(id: string): string {
+        return FULL_ID.test(id) || /[*?]/.test(id) ? id : `${this.api.namespace}.${id}`;
     }
 
     /**
@@ -608,15 +624,17 @@ class LuaScript {
                 this.api.log(level, `[${this.id}] ${String(msg)}`);
         g.set('log', { info: log('info'), warn: log('warn'), error: log('error'), debug: log('debug') });
         g.set('set_state', (id: unknown, val: unknown, ack: unknown) => {
-            this.api.setState(String(id), val, ack === true);
+            this.api.setState(this.fullId(String(id)), val, ack === true);
         });
-        g.set('__host_get', async (id: string) => plain(await this.api.getState(id)));
+        g.set('__host_get', async (id: string) => plain(await this.api.getState(this.fullId(id))));
         // checks happen before the promise, so a refusal is an error at the script's line
         g.set('__host_object', (id: string) => {
             if (id.startsWith('system.') || id.startsWith('_design/')) {
                 throw new Error(`get_object: system objects are not readable from scripts ("${id}")`);
             }
-            return this.api.getObject(id).then(o => (o ? plain({ type: o.type, common: o.common }) : undefined));
+            return this.api
+                .getObject(this.fullId(id))
+                .then(o => (o ? plain({ type: o.type, common: o.common }) : undefined));
         });
         g.set('__host_create', (id: string, initial: unknown, common: Record<string, unknown> | undefined) => {
             const full = this.stateId(id);
@@ -652,6 +670,10 @@ class LuaScript {
         g.set('__host_on', (spec: unknown, idx: number) => {
             // throws on an unknown condition or enum, which the script sees as an error at that line
             const t: RegisteredTrigger = { ...compileTrigger(spec), idx };
+            if (t.patterns) {
+                t.patterns = t.patterns.map(p => this.fullId(p));
+                t.res = t.patterns.map(globToRegExp);
+            }
             if (t.enumSel) {
                 const found = this.api.info.resolveEnums(t.enumSel.ids, t.enumSel.names);
                 if (!found) {

@@ -62,6 +62,9 @@ The API so far:
   returns an id for `clear_schedule(id)` (astro schedules too)
 - `get_state(id)`: returns `{val, ack, ts, ...}` or `nil`; reads the database, so it waits
 - `set_state(id, val, ack)`
+- a bare name (`"visitors"`) means a state below the running instance in all of these, as in
+  `create_state`; ids that start with an instance (`hue.0.…`, `0_userdata.0.…`) and `*` patterns are
+  used as they are
 - `log.info/warn/error/debug`, `on_stop(fn)`
 
 Scripts are ordinary script objects, routed by `common.engine` the same way `javascript` and

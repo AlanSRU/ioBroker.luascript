@@ -163,16 +163,16 @@ it('sandbox: no io/os.execute/require, no path from event or promise back into J
     );
     await host.dispatch('t.0.in', { val: 1 }, null);
     const r = Object.fromEntries(writes.map(w => [w.id, w.val]));
-    assert.equal(r['r.io'], true);
-    assert.equal(r['r.exec'], true);
-    assert.equal(r['r.require'], true);
-    assert.equal(r['r.debug'], true);
-    assert.equal(r['r.ctor'], true);
+    assert.equal(r['luascript.0.r.io'], true);
+    assert.equal(r['luascript.0.r.exec'], true);
+    assert.equal(r['luascript.0.r.require'], true);
+    assert.equal(r['luascript.0.r.debug'], true);
+    assert.equal(r['luascript.0.r.ctor'], true);
     // indexing a host function from Lua must fail rather than reach Function.prototype
-    assert.equal(r['r.setlog'], false);
-    assert.equal(r['r.bytecode'], true);
-    assert.equal(r['r.loadtext'], true);
-    assert.equal(r['r.hostfns'], true);
+    assert.equal(r['luascript.0.r.setlog'], false);
+    assert.equal(r['luascript.0.r.bytecode'], true);
+    assert.equal(r['luascript.0.r.loadtext'], true);
+    assert.equal(r['luascript.0.r.hostfns'], true);
     await host.stopAll();
 });
 
@@ -207,10 +207,10 @@ it('get_state from a handler and from the script body', async () => {
     );
     await host.dispatch('t.0.in', { val: 3 }, null);
     const r = Object.fromEntries(writes.map(w => [w.id, w.val]));
-    assert.equal(r['r.start'], 7);
-    assert.equal(r['r.sum'], 10);
-    assert.equal(r['r.missing'], true);
-    assert.equal(r['r.lc'], true); // null fields arrive as nil
+    assert.equal(r['luascript.0.r.start'], 7);
+    assert.equal(r['luascript.0.r.sum'], 10);
+    assert.equal(r['luascript.0.r.missing'], true);
+    assert.equal(r['luascript.0.r.lc'], true); // null fields arrive as nil
     await host.stopAll();
 });
 
@@ -227,7 +227,7 @@ it('waiting for get_state does not count against the CPU budget', async () => {
     );
     await host.dispatch('t.0.in', { val: 1 }, null);
     assert.deepEqual(host.running(), ['s.slow']);
-    assert.deepEqual(writes, [{ id: 'r.after', val: 1, ack: true }]);
+    assert.deepEqual(writes, [{ id: 'luascript.0.r.after', val: 1, ack: true }]);
     await host.stopAll();
 });
 
@@ -676,5 +676,42 @@ it('get_astro takes a day offset', async () => {
     const d = writes[0].val;
     assert.ok(d > 86_000 && d < 86_800, `tomorrow's sunset is about a day later (${d} s)`);
     assert.equal(await host.load('s.d2', `get_astro("sunset", 0, 1.5)`), false);
+    await host.stopAll();
+});
+
+it('a bare name means a state below this instance, as create_state puts it there', async () => {
+    const { host, writes } = makeHost(
+        {},
+        {
+            states: {
+                'luascript.0.visitors': { val: 4, ack: true, q: 0, lc: null },
+                'hue.0.lamp.on': { val: true, ack: true, q: 0, lc: null },
+            },
+        },
+    );
+    await host.load(
+        's.bare',
+        `
+        create_state("visitors", 0)
+        set_state("seen", get_state("visitors").val, true)          -- bare: below luascript.0
+        set_state("hue.0.lamp.level", 50, false)                    -- an instance id stays as it is
+        set_state("0_userdata.0.x", get_state("hue.0.lamp.on").val, true)
+        set_state("seen_object", get_object("visitors") ~= nil, true)
+        on("visitors", function(e) set_state("fired", e.id, true) end)
+        on("*.temperature", function(e) set_state("wild", e.id, true) end)
+        `,
+    );
+    await host.dispatch('luascript.0.visitors', { val: 5, ack: true }, null);
+    await host.dispatch('visitors', { val: 6, ack: true }, null); // the old top-level id no longer fires
+    await host.dispatch('hall.temperature', { val: 20, ack: true }, null); // wildcards stay global
+    assert.deepEqual(writes, [
+        { id: 'luascript.0.seen', val: 4, ack: true },
+        { id: 'hue.0.lamp.level', val: 50, ack: false },
+        { id: '0_userdata.0.x', val: true, ack: true },
+        { id: 'luascript.0.seen_object', val: true, ack: true },
+        { id: 'luascript.0.fired', val: 'luascript.0.visitors', ack: true },
+        { id: 'luascript.0.wild', val: 'hall.temperature', ack: true },
+    ]);
+    assert.ok(host.patterns().includes('luascript.0.visitors'));
     await host.stopAll();
 });
