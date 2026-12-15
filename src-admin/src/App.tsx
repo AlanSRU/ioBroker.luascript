@@ -78,6 +78,14 @@ import {
 import enLang from './i18n/en.json';
 import deLang from './i18n/de.json';
 import ruLang from './i18n/ru.json';
+import esLang from './i18n/es.json';
+import frLang from './i18n/fr.json';
+import itLang from './i18n/it.json';
+import nlLang from './i18n/nl.json';
+import plLang from './i18n/pl.json';
+import ptLang from './i18n/pt.json';
+import ukLang from './i18n/uk.json';
+import zhCnLang from './i18n/zh-cn.json';
 
 /** Remembered pane sizes; a corrupt or missing entry falls back to the default. */
 function readSizes(key: string, fallback: [number, number]): [number, number] {
@@ -251,7 +259,19 @@ export default class App extends GenericApp<AppProps, AppState> {
         super(props, {
             // @ts-expect-error the settings type wants the class, the value is the class
             Connection: AdminConnection,
-            translations: { en: enLang, de: deLang, ru: ruLang },
+            translations: {
+                en: enLang,
+                de: deLang,
+                ru: ruLang,
+                es: esLang,
+                fr: frLang,
+                it: itLang,
+                nl: nlLang,
+                pl: plLang,
+                pt: ptLang,
+                uk: ukLang,
+                'zh-cn': zhCnLang,
+            },
             // A tab manages objects, it does not edit this instance's own configuration.
             bottomButtons: false,
             socket: { autoSubscribeLog: true },

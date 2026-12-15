@@ -136,7 +136,7 @@ Notes from the proof-of-concept phase, including the wasmoon findings, are in
 
 MIT License
 
-Copyright (c) 2026 Alan Paris
+Copyright (c) 2026 Alan Paris <alan.paris@scottish.rugby>
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

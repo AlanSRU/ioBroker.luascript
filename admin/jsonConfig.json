@@ -4,15 +4,21 @@
     "items": {
         "_hint": {
             "type": "staticText",
+            "xs": 12,
             "sm": 12,
+            "md": 12,
+            "lg": 12,
+            "xl": 12,
             "text": "Every script runs in its own Lua state. A script that exceeds either limit is stopped, and its scriptProblem state is set."
         },
         "cpuMs": {
             "type": "number",
             "newLine": true,
+            "xs": 12,
             "sm": 12,
             "md": 6,
             "lg": 4,
+            "xl": 4,
             "min": 10,
             "max": 10000,
             "label": "CPU time per run (ms)",
@@ -21,9 +27,11 @@
         "memoryMB": {
             "type": "number",
             "newLine": true,
+            "xs": 12,
             "sm": 12,
             "md": 6,
             "lg": 4,
+            "xl": 4,
             "min": 1,
             "max": 256,
             "label": "Memory per script (MB)"
@@ -31,9 +39,11 @@
         "enableSecrets": {
             "type": "checkbox",
             "newLine": true,
+            "xs": 12,
             "sm": 12,
             "md": 6,
             "lg": 4,
+            "xl": 4,
             "default": false,
             "label": "Allow scripts to read the credentials",
             "help": "Off by default: scripts then cannot read the central credential store. On: SECRETS.Name.field gives the decrypted value."
