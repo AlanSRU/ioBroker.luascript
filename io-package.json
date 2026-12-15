@@ -1,7 +1,7 @@
 {
     "common": {
         "name": "luascript",
-        "version": "0.0.6",
+        "version": "0.0.7",
         "title": "Lua scripts (spike)",
         "titleLang": {
             "en": "Lua scripts (spike)"
@@ -32,6 +32,9 @@
         ],
         "tier": 3,
         "news": {
+            "0.0.7": {
+                "en": "json.decode/encode; schedule returns an id for clear_schedule; get_astro for other days"
+            },
             "0.0.6": {
                 "en": "get_object, create_state, get_astro; SECRETS from the credential store (off by default). Needs js-controller 7.2.2"
             },

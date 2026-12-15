@@ -76,6 +76,19 @@ end)
 Five cron fields, or six with seconds first (`"*/10 * * * * *"` runs every ten seconds). The clock
 button in the toolbar opens a cron editor and writes the call for you.
 
+`schedule` returns an id. `clear_schedule(id)` cancels that schedule, for example to plan again when a
+setting changes:
+
+```lua
+local job
+local function plan()
+    if job then clear_schedule(job) end
+    job = schedule(get_state("0_userdata.0.wake_cron").val, wake_up)
+end
+on({ id = "0_userdata.0.wake_cron", change = "ne" }, plan)
+plan()
+```
+
 ### Sun times
 
 ```lua
@@ -90,8 +103,8 @@ by that many minutes (negative: earlier). The times come from the latitude and l
 ioBroker system settings; without them the script does not start. On days when an event does not
 happen (far north in summer), that day is skipped.
 
-`get_astro(name, shift)` gives today's time of the event in seconds, like `os.time()`, so a handler
-can check whether it is dark:
+`get_astro(name, shift, days)` gives the time of the event in seconds, like `os.time()`, so a handler
+can check whether it is dark. `days` picks another day: `1` is tomorrow, `-1` yesterday (default today).
 
 ```lua
 if os.time() > get_astro("sunset") or os.time() < get_astro("sunrise") then
@@ -164,6 +177,18 @@ In `local t = set_interval(function() clear_timer(t) end, ...)` the `t` inside t
 empty variable, so `clear_timer` reports an error.
 Each run of a timer has the same CPU budget as a handler.
 
+## JSON
+
+```lua
+local cfg = json.decode(get_state("0_userdata.0.settings").val)
+set_state("0_userdata.0.settings", json.encode({ on = true, level = 40 }))
+```
+
+`json.decode` turns JSON text into tables: arrays count from 1, and `null` becomes `nil` (so it leaves
+a hole in a list, and the key disappears from an object). Text that isn't valid JSON is an error; use
+`pcall(json.decode, text)` when the text may be broken. `json.encode` writes a table with
+keys 1..n as an array and anything else as an object; an empty table becomes `{}`.
+
 ## Messages to other adapters
 
 ```lua
@@ -206,8 +231,8 @@ schedules and timers are removed for you.
 
 | JavaScript adapter | Lua |
 |---|---|
-| `on('id', obj => {...})` | `on("id", function(event) ... end)` (fires on every write, like `change: 'any'`) |
-| `on({ id, change: 'ne', ack: false }, ...)` | `on({ id = "...", change = "ne", ack = false }, ...)` |
+| `on('id', obj => {...})` (fires only when the value changes) | `on({ id = "id", change = "ne", q = 0 }, function(event) ... end)` |
+| `on({ id, change: 'ne', ack: false }, ...)` | `on({ id = "...", change = "ne", ack = false, q = 0 }, ...)` |
 | `on({ id: [a, b] }, ...)` | `on({ id = { a, b } }, ...)` |
 | `valGt: 5`, `oldVal: 1`, `channelName: 'x'` | `val_gt = 5`, `old_val = 1`, `channel_name = "x"` (snake_case) |
 | `on({ enumName: 'Kitchen' }, ...)` | `on({ enum_name = "Kitchen" }, ...)` |
@@ -215,7 +240,9 @@ schedules and timers are removed for you.
 | `obj.common.name`, `obj.channelName`, `obj.enumNames` | `event.name`, `event.channel_name`, `event.enum_names` |
 | `schedule('0 7 * * *', fn)` | `schedule("0 7 * * *", fn)` |
 | `schedule({ astro: 'sunset', shift: 15 }, fn)` | `schedule({ astro = "sunset", shift = 15 }, fn)` |
-| `getAstroDate('sunset')` | `get_astro("sunset")` (seconds, today only) |
+| `getAstroDate('sunset')`, `getAstroDate('sunset', date)` | `get_astro("sunset")`, `get_astro("sunset", 0, days)` (seconds) |
+| `const s = schedule(...)`; `clearSchedule(s)` | `local s = schedule(...)`; `clear_schedule(s)` |
+| `JSON.parse(text)`, `JSON.stringify(v)` | `json.decode(text)`, `json.encode(v)` |
 | `compareTime(...)`, `isAstroDay()` | `os.time() > get_astro("sunset")` |
 | `getState(id).val` | `get_state(id).val` (`nil` if it does not exist; check before `.val`) |
 | `existsState(id)` | `get_state(id) ~= nil` |
@@ -235,13 +262,16 @@ schedules and timers are removed for you.
 
 Things to watch for:
 
+- **Lua's `on("id", fn)` fires on every write.** The javascript adapter's `on('id', fn)` fires only when the
+  value changes, and every javascript trigger also skips writes with a bad quality (`q: 0` unless you say
+  otherwise). Add `change = "ne"` and `q = 0` to get the same behaviour.
 - **Only `nil` and `false` are false.** `if state.val then` is true for `0` and `""`, unlike JavaScript.
 - **Lists start at 1.** `for i, v in ipairs(list)` walks a list; `for k, v in pairs(t)` walks any table.
 - **Concatenate with `..`**, and call `tostring()` on numbers, booleans and `nil` first: `"x=" .. nil` is an error.
 - **`local` everywhere.** A variable without `local` is global to the script (not to other scripts).
 - **A function cannot see its own `local` while it is being defined:** declare first (`local t`), then assign
   (`t = set_interval(...)`) when a timer needs to clear itself.
-- **No JSON, `$()` selectors, HTTP, files, `exec` or `require`.** Use an enum trigger instead of `$()`.
+- **No `$()` selectors, HTTP, files, `exec` or `require`.** Use an enum trigger instead of `$()`.
 
 ## What is not available
 

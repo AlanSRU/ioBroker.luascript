@@ -529,3 +529,67 @@ test('SECRETS: off by default, read-only, a missing name or field is an error', 
     }
     await host.stopAll();
 });
+
+test('json: decode to tables (nulls become nil, lists count from 1), encode back, errors name json', async () => {
+    const { host, writes, logs } = makeHost();
+    await host.load(
+        's.json',
+        `local t = json.decode('{"a":1,"list":[10,null,30],"o":{"x":"y"},"n":null}')
+         set_state("t.0.d", table.concat({ t.a, t.list[1], tostring(t.list[2]), t.list[3], t.o.x, tostring(t.n) }, "|"))
+         set_state("t.0.e", json.encode({ name = "x", items = { 1, 2, 3 } }))
+         set_state("t.0.empty", json.encode({}))
+         set_state("t.0.scalar", tostring(json.decode("5")) .. "|" .. json.encode("q"))`,
+    );
+    const got = Object.fromEntries(writes.map((w) => [w.id, w.val]));
+    assert.equal(got['t.0.d'], '1|10|nil|30|y|nil');
+    assert.deepEqual(JSON.parse(got['t.0.e']), { name: 'x', items: [1, 2, 3] });
+    assert.equal(got['t.0.empty'], '{}');
+    assert.equal(got['t.0.scalar'], '5|"q"');
+    assert.equal(await host.load('s.j2', `json.decode("{bad")`), false);
+    assert.ok(logs.some((l) => l.includes('json.decode:')));
+    assert.equal(await host.load('s.j3', `json.decode(nil)`), false);
+    assert.ok(logs.some((l) => l.includes('json.decode: expected text, got nil')));
+    await host.stopAll();
+});
+
+test('schedule returns an id; clear_schedule stops a cron and an astro job', async () => {
+    const armed = [];
+    const cleared = [];
+    const timers = {
+        setTimeout: (fn, ms) => armed.push({ fn, ms }) && armed.length,
+        clearTimeout: (h) => cleared.push(h),
+        setInterval,
+        clearInterval,
+    };
+    const { host, writes, logs } = makeHost(undefined, { location: { latitude: 55.95, longitude: -3.19 }, timers });
+    await host.load(
+        's.sch',
+        `local n = 0
+         local job
+         job = schedule("* * * * * *", function()
+             n = n + 1
+             set_state("t.0.tick", n)
+             clear_schedule(job)
+         end)
+         local sun = schedule({ astro = "sunset" }, function() end)
+         set_state("t.0.ids", tostring(job) .. "," .. tostring(sun))
+         clear_schedule(sun)`,
+    );
+    assert.equal(writes.find((w) => w.id === 't.0.ids').val, '1,2');
+    assert.deepEqual(cleared, [1], 'the astro timer was cleared');
+    await sleep(2300);
+    assert.deepEqual(writes.filter((w) => w.id === 't.0.tick').map((w) => w.val), [1], 'cron ran once, then was cleared');
+    assert.equal(host.scripts.get('s.sch').crons.size, 0);
+    assert.equal(await host.load('s.bad', `clear_schedule(nil)`), false);
+    assert.ok(logs.some((l) => l.includes('clear_schedule: expected a schedule id, got nil')));
+    await host.stopAll();
+});
+
+test('get_astro takes a day offset', async () => {
+    const { host, writes } = makeHost(undefined, { location: { latitude: 55.95, longitude: -3.19 } });
+    await host.load('s.days', `set_state("t.0.diff", get_astro("sunset", 0, 1) - get_astro("sunset"))`);
+    const d = writes[0].val;
+    assert.ok(d > 86_000 && d < 86_800, `tomorrow's sunset is about a day later (${d} s)`);
+    assert.equal(await host.load('s.d2', `get_astro("sunset", 0, 1.5)`), false);
+    await host.stopAll();
+});

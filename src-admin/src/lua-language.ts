@@ -121,8 +121,20 @@ const GLOBALS: Entry[] = [
         name: 'schedule',
         callable: true,
         detail: '(cron, function())',
-        doc: 'Call the handler on a cron schedule: 5 fields, or 6 with seconds first.',
+        doc: 'Call the handler on a cron schedule: 5 fields, or 6 with seconds first. Returns an id for `clear_schedule`.',
         snippet: 'schedule("${1:0 7 * * *}", function()\n\t$0\nend)',
+    },
+    {
+        name: 'clear_schedule',
+        callable: true,
+        detail: '(id)',
+        doc: 'Cancel a schedule by the id `schedule` returned.',
+    },
+    {
+        name: 'json',
+        callable: false,
+        detail: 'table',
+        doc: '`json.decode(text)` turns JSON into tables (arrays count from 1, `null` becomes `nil`); `json.encode(value)` writes JSON.',
     },
     {
         name: 'get_state',
@@ -146,8 +158,8 @@ const GLOBALS: Entry[] = [
     {
         name: 'get_astro',
         callable: true,
-        detail: '(name, shift?) -> seconds | nil',
-        doc: 'Today\'s time of a sun event in seconds (like `os.time()`), shifted by minutes. `os.time() > get_astro("sunset")` is true after sunset.',
+        detail: '(name, shift?, days?) -> seconds | nil',
+        doc: 'The time of a sun event in seconds (like `os.time()`), shifted by minutes; `days` = 1 for tomorrow, -1 for yesterday. `os.time() > get_astro("sunset")` is true after sunset.',
         snippet: 'get_astro("${1|sunset,sunrise,dusk,dawn,goldenHour,goldenHourEnd,sunriseEnd,sunsetStart,solarNoon,night,nightEnd,nauticalDawn,nauticalDusk,nadir|}")',
     },
     {

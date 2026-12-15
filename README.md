@@ -54,10 +54,12 @@ The API so far:
 - `get_object(id)`: `{type, common}` or nil; no `native`, and `system.*` is refused
 - `create_state(id, initial, common)`: below `0_userdata.0` or the running instance (`luascript.N`) only;
   a bare name goes below the instance; returns false and changes nothing if it exists
-- `get_astro(name, shift)`: today's sun time in seconds, to compare with `os.time()`
+- `get_astro(name, shift, days)`: a sun time in seconds (today unless `days` says otherwise), to compare with `os.time()`
+- `json.decode(text)`, `json.encode(value)`: arrays count from 1, `null` becomes `nil`
 - `SECRETS.Name.field`: the central credential store, decrypted, read-only. **Off by default** (the
   javascript and python engines default to on), switched on per instance
-- `schedule(cron, fn)`: 5 fields, or 6 with seconds first ([croner](https://github.com/hexagon/croner))
+- `schedule(cron, fn)`: 5 fields, or 6 with seconds first ([croner](https://github.com/hexagon/croner));
+  returns an id for `clear_schedule(id)` (astro schedules too)
 - `get_state(id)`: returns `{val, ack, ts, ...}` or `nil`; reads the database, so it waits
 - `set_state(id, val, ack)`
 - `log.info/warn/error/debug`, `on_stop(fn)`
