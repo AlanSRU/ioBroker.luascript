@@ -45,6 +45,14 @@ const EVENT: Entry[] = [
     { name: 'id', callable: false, detail: 'string', doc: 'The state that changed.' },
     { name: 'state', callable: false, detail: 'State', doc: 'The new state.' },
     { name: 'old_state', callable: false, detail: 'State | nil', doc: 'The state before the change, or nil.' },
+    { name: 'name', callable: false, detail: 'string', doc: 'Name of the state object (in the system language).' },
+    { name: 'common', callable: false, detail: 'table', doc: 'The state object\'s common part: role, unit, type, ...' },
+    { name: 'channel_id', callable: false, detail: 'string | nil', doc: 'Nearest channel above the state.' },
+    { name: 'channel_name', callable: false, detail: 'string | nil', doc: 'Name of that channel.' },
+    { name: 'device_id', callable: false, detail: 'string | nil', doc: 'Nearest device above the state.' },
+    { name: 'device_name', callable: false, detail: 'string | nil', doc: 'Name of that device.' },
+    { name: 'enum_ids', callable: false, detail: '{string}', doc: 'Enums (rooms, functions) the state or a parent belongs to.' },
+    { name: 'enum_names', callable: false, detail: '{string}', doc: 'Names of those enums.' },
 ];
 
 const LOG: Entry[] = ['debug', 'info', 'warn', 'error'].map(level => ({
@@ -59,7 +67,7 @@ const GLOBALS: Entry[] = [
         name: 'on',
         callable: true,
         detail: '(pattern | {id=..., conditions}, function(event))',
-        doc: 'Call the handler when a matching state is written. `*` is the only wildcard. A table adds conditions: `change` ("ne", "gt", "any", ...), `ack`, and `val`/`ack`/`q`/`from`/`ts`/`lc` with `_ne` `_gt` `_ge` `_lt` `_le`, plus `old_` variants.',
+        doc: 'Call the handler when a matching state is written. `*` is the only wildcard. A table adds conditions: `change` ("ne", "gt", "any", ...), `val`/`ack`/`q`/`from`/`ts`/`lc` with `_ne` `_gt` `_ge` `_lt` `_le` and `old_` variants, `name`/`channel_id`/`channel_name`/`device_id`/`device_name` (and `_ne`), and `enum_id`/`enum_name` (then `id` may be left out).',
         snippet: 'on("${1:id}", function(event)\n\t$0\nend)',
     },
     {
@@ -68,6 +76,20 @@ const GLOBALS: Entry[] = [
         detail: '{ id=..., change="ne" }',
         doc: 'Trigger with conditions: only fires when the value changed and was not acknowledged.',
         snippet: 'on({ id = "${1:id}", change = "ne", ack = false }, function(event)\n\t$0\nend)',
+    },
+    {
+        name: 'on (enum)',
+        callable: false,
+        detail: '{ enum_name=..., change="ne" }',
+        doc: 'Trigger for every state in an enum (a room or function), including states of member channels and devices.',
+        snippet: 'on({ enum_name = "${1:Living room}", change = "ne" }, function(event)\n\t$0\nend)',
+    },
+    {
+        name: 'schedule (astro)',
+        callable: false,
+        detail: '{ astro="sunset", shift=minutes }',
+        doc: 'Run at a sun event, shifted by minutes (negative = before). Needs latitude and longitude in the system settings.',
+        snippet: 'schedule({ astro = "${1|sunset,sunrise,dusk,dawn,goldenHour,goldenHourEnd,sunriseEnd,sunsetStart,solarNoon,night,nightEnd,nauticalDawn,nauticalDusk,nadir|}", shift = ${2:0} }, function()\n\t$0\nend)',
     },
     {
         name: 'set_timeout',

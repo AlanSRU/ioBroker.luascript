@@ -5,6 +5,7 @@
  */
 const utils = require('@iobroker/adapter-core');
 const { LuaHost } = require('./lib/luaHost');
+const { ObjectInfo } = require('./lib/objectInfo');
 
 const PREFIX = 'script.lua.';
 
@@ -33,12 +34,31 @@ class LuaScript extends utils.Adapter {
             memoryBytes: clamp(this.config.memoryMB, 1, 256, 8) * 1024 * 1024,
         };
         this.log.info(`limits per script: ${limits.cpuMs} ms CPU per run, ${limits.memoryBytes / 1024 / 1024} MB memory`);
+        const sys = (await this.getForeignObjectAsync('system.config'))?.common || {};
+        // the setting may be text; an empty one means "not set", not 0
+        const coord = (v) => (v === '' || v == null ? NaN : Number(v));
+        const location = { latitude: coord(sys.latitude), longitude: coord(sys.longitude) };
+        if (location.latitude === 0 && location.longitude === 0) {
+            // a fresh install has 0/0, which is a placeholder, not a place
+            location.latitude = location.longitude = NaN;
+        }
+        this.info = new ObjectInfo(
+            {
+                getObject: (id) => this.getForeignObjectAsync(id),
+                getEnums: () => this.getForeignObjectsAsync('enum.*', 'enum'),
+            },
+            sys.language || 'en',
+        );
+        await this.info.load();
+        await this.subscribeForeignObjectsAsync('enum.*');
         this.host = new LuaHost(
             {
                 setState: (id, val, ack) => {
                     this.setForeignStateAsync(id, val, ack).catch((e) => this.log.warn(`set_state ${id}: ${e.message}`));
                 },
                 getState: (id) => this.getForeignStateAsync(id),
+                info: this.info,
+                location: () => location,
                 log: (level, msg) => this.log[level](msg),
                 sendTo: (instance, command, message) => this.sendTo(instance, command, message),
                 timers: {
@@ -109,7 +129,16 @@ class LuaScript extends utils.Adapter {
     }
 
     async onObjectChange(id, obj) {
-        if (!this.host || !id.startsWith(PREFIX)) {
+        if (!this.host) {
+            return;
+        }
+        if (id.startsWith('enum.')) {
+            // enum-only triggers subscribe to the members, which may have changed
+            this.info.enumChanged(id, obj);
+            await this.syncSubscriptions();
+            return;
+        }
+        if (!id.startsWith(PREFIX)) {
             return;
         }
         await this.apply(id, obj);

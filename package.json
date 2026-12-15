@@ -1,6 +1,6 @@
 {
   "name": "iobroker.luascript",
-  "version": "0.0.4",
+  "version": "0.0.5",
   "description": "Spike: sandboxed Lua script engine for ioBroker (wasmoon)",
   "type": "commonjs",
   "engines": {
@@ -14,6 +14,7 @@
   "dependencies": {
     "@iobroker/adapter-core": "3.4.3",
     "croner": "11.1.0",
+    "suncalc2": "1.8.1",
     "wasmoon": "1.16.0"
   },
   "main": "main.js",

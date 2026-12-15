@@ -2,10 +2,16 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { LuaHost } = require('../lib/luaHost');
+const { ObjectInfo } = require('../lib/objectInfo');
+const SunCalc = require('suncalc2');
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-function makeHost(limits, { states = {}, getDelayMs = 0 } = {}) {
+function makeHost(limits, { states = {}, getDelayMs = 0, objects = {}, location, timers } = {}) {
+    const info = new ObjectInfo({
+        getObject: async (id) => objects[id] ?? null,
+        getEnums: async () => Object.fromEntries(Object.entries(objects).filter(([id]) => id.startsWith('enum.'))),
+    });
     const writes = [];
     const logs = [];
     const problems = [];
@@ -14,7 +20,9 @@ function makeHost(limits, { states = {}, getDelayMs = 0 } = {}) {
         {
             setState: (id, val, ack) => writes.push({ id, val, ack }),
             sendTo: (instance, command, message) => sends.push({ instance, command, message }),
-            timers: { setTimeout, clearTimeout, setInterval, clearInterval },
+            timers: timers || { setTimeout, clearTimeout, setInterval, clearInterval },
+            info,
+            location: () => location,
             getState: async (id) => {
                 await sleep(getDelayMs);
                 return states[id] ?? null;
@@ -24,7 +32,7 @@ function makeHost(limits, { states = {}, getDelayMs = 0 } = {}) {
         },
         limits,
     );
-    return { host, writes, logs, problems, sends };
+    return { host, writes, logs, problems, sends, info };
 }
 
 const DOUBLE = `
@@ -316,4 +324,109 @@ test('send_to passes instance, command and a plain message; bad instance is an e
     assert.equal(await host.load('s.send2', `send_to("telegram", "send", "x")`), false);
     assert.ok(logs.some((l) => l.includes('is not an instance like "telegram.0"')));
     await host.stopAll();
+});
+
+// a small object tree: a device with a channel in the living room, and a state in the kitchen
+const TREE = {
+    'hm.0.dev1': { type: 'device', common: { name: 'Dimmer box' } },
+    'hm.0.dev1.ch1': { type: 'channel', common: { name: { en: 'Ceiling light', de: 'Deckenlicht' } } },
+    'hm.0.dev1.ch1.level': { type: 'state', common: { name: 'Level', role: 'level.dimmer', unit: '%' } },
+    'hm.0.kitchen.temp': { type: 'state', common: { name: 'Kitchen temperature' } },
+    'enum.rooms.living': { type: 'enum', common: { name: { en: 'Living room' }, members: ['hm.0.dev1.ch1'] } },
+    'enum.rooms.kitchen': { type: 'enum', common: { name: 'Kitchen', members: ['hm.0.kitchen.temp'] } },
+    'enum.functions.light': { type: 'enum', common: { name: 'Light', members: ['hm.0.dev1.ch1'] } },
+};
+
+test('the event carries name, common, channel, device and enums', async () => {
+    const { host, writes, info } = makeHost(undefined, { objects: TREE });
+    await info.load();
+    await host.load(
+        's.ev',
+        `on("hm.0.*", function(e)
+            set_state("t.0.ev", table.concat({ e.name, e.common.unit, e.channel_id, e.channel_name,
+                e.device_id, e.device_name, table.concat(e.enum_names, "+"), #e.enum_ids }, "|"))
+        end)`,
+    );
+    await host.dispatch('hm.0.dev1.ch1.level', { val: 40, ack: true }, null);
+    assert.equal(
+        writes[0].val,
+        'Level|%|hm.0.dev1.ch1|Ceiling light|hm.0.dev1|Dimmer box|Living room+Light|2',
+    );
+    await host.stopAll();
+});
+
+test('enum triggers: subscribe to the members, fire for members only, follow enum changes', async () => {
+    const { host, writes, info } = makeHost(undefined, { objects: TREE });
+    await info.load();
+    await host.load(
+        's.enum',
+        `on({ enum_name = "Living room", ack = true }, function(e) set_state("t.0.room", e.id) end)
+         on({ enum_id = "enum.functions.light", channel_name = "Ceiling light" }, function(e) set_state("t.0.light", e.id) end)
+         on({ id = "hm.0.*", enum_name = "Kitchen", name_ne = "x" }, function(e) set_state("t.0.kitchen", e.id) end)`,
+    );
+    assert.deepEqual(host.patterns().sort(), ['hm.0.*', 'hm.0.dev1.ch1', 'hm.0.dev1.ch1.*']);
+    await host.dispatch('hm.0.dev1.ch1.level', { val: 1, ack: true }, null);
+    await host.dispatch('hm.0.dev1.ch1.level', { val: 2, ack: false }, null); // ack condition fails
+    await host.dispatch('hm.0.kitchen.temp', { val: 20, ack: true }, null);
+    const got = (id) => writes.filter((w) => w.id === id).map((w) => w.val);
+    assert.deepEqual(got('t.0.room'), ['hm.0.dev1.ch1.level']);
+    assert.deepEqual(got('t.0.light'), ['hm.0.dev1.ch1.level', 'hm.0.dev1.ch1.level']);
+    assert.deepEqual(got('t.0.kitchen'), ['hm.0.kitchen.temp']);
+
+    // the kitchen joins the living room: the room trigger now covers it
+    info.enumChanged('enum.rooms.living', {
+        type: 'enum',
+        common: { name: 'Living room', members: ['hm.0.dev1.ch1', 'hm.0.kitchen.temp'] },
+    });
+    assert.ok(host.patterns().includes('hm.0.kitchen.temp'));
+    await host.dispatch('hm.0.kitchen.temp', { val: 21, ack: true }, null);
+    assert.deepEqual(got('t.0.room'), ['hm.0.dev1.ch1.level', 'hm.0.kitchen.temp']);
+    await host.stopAll();
+});
+
+test('enum triggers: an unknown enum or a bad key stops the script at start', async () => {
+    const { host, logs, info } = makeHost(undefined, { objects: TREE });
+    await info.load();
+    assert.equal(await host.load('s.e1', `on({ enum_name = "Livingroom" }, function() end)`), false);
+    assert.ok(logs.some((l) => l.includes('no enum matches "Livingroom"')), logs.join('\n'));
+    assert.equal(await host.load('s.e2', `on({ id = "x", channelName = "y" }, function() end)`), false);
+    assert.ok(logs.some((l) => l.includes('did you mean "channel_name"')));
+    await host.stopAll();
+});
+
+test('astro schedules: armed for the next event, re-armed after it runs, refused without a location', async () => {
+    const armed = [];
+    const timers = {
+        setTimeout: (fn, ms) => armed.push({ fn, ms }) && armed.length,
+        clearTimeout: () => {},
+        setInterval,
+        clearInterval,
+    };
+    const location = { latitude: 55.95, longitude: -3.19 };
+    const { host, writes, logs } = makeHost(undefined, { location, timers });
+    const before = Date.now();
+    assert.equal(
+        await host.load('s.astro', `schedule({ astro = "sunset", shift = 15 }, function() set_state("t.0.dusk", true) end)`),
+        true,
+    );
+    assert.equal(armed.length, 1);
+    const at = before + armed[0].ms;
+    const sunset = SunCalc.getTimes(new Date(at), location.latitude, location.longitude).sunset.getTime() + 15 * 60_000;
+    assert.ok(Math.abs(at - sunset) < 2000, `armed for ${new Date(at).toISOString()}, sunset+15 ${new Date(sunset).toISOString()}`);
+    assert.ok(armed[0].ms > 0 && armed[0].ms < 2 * 86_400_000);
+
+    armed[0].fn();
+    await sleep(50);
+    assert.deepEqual(writes.map((w) => w.id), ['t.0.dusk']);
+    assert.equal(armed.length, 2, 're-armed for the next day');
+    assert.ok(armed[1].ms > 12 * 3_600_000, 'next run is about a day later');
+
+    assert.equal(await host.load('s.a2', `schedule({ astro = "sundown" }, function() end)`), false);
+    assert.ok(logs.some((l) => l.includes('astro must be one of')));
+    await host.stopAll();
+
+    const bare = makeHost();
+    assert.equal(await bare.host.load('s.a3', `schedule({ astro = "sunset" }, function() end)`), false);
+    assert.ok(bare.logs.some((l) => l.includes('need latitude and longitude')));
+    await bare.host.stopAll();
 });

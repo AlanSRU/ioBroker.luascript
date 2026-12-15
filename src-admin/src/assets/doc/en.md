@@ -32,6 +32,19 @@ end)
 | `val`, `ack`, `q`, `from`, `ts`, `lc` | the new state's field equals this; a list means "any of these" |
 | `val_ne`, `val_gt`, `val_ge`, `val_lt`, `val_le` | compare instead of equal (works for every field above) |
 | `old_val`, `old_val_gt`, ... | the same, against the state before the write |
+| `name`, `channel_id`, `channel_name`, `device_id`, `device_name` | equals this (a list: any of these); add `_ne` for "not" |
+| `enum_id`, `enum_name` | the state, or a channel or device above it, is in this enum (a list: any of these) |
+
+With `enum_id` or `enum_name` you can leave `id` out: the trigger then covers every state in the
+enum, and follows the enum when members are added or removed:
+
+```lua
+on({ enum_name = "Living room", change = "ne" }, function(event)
+    log.info(event.channel_name .. ": " .. tostring(event.state.val))
+end)
+```
+
+An enum name that does not exist stops the script when it starts, so a typo shows up straight away.
 
 All conditions must hold. An unknown key stops the script when it starts, so a JavaScript-style
 `valGt` is caught straight away (the log says "did you mean val_gt?").
@@ -43,6 +56,14 @@ The handler receives one table:
 | `id` | the state that changed |
 | `state` | the new state: `val`, `ack`, `ts`, `lc`, `from`, `q` |
 | `old_state` | the state before, or `nil` |
+| `name` | the state's name, in the system language |
+| `common` | the state object's `common` part: `role`, `unit`, `type`, ... |
+| `channel_id`, `channel_name` | the nearest channel above the state, or `nil` |
+| `device_id`, `device_name` | the nearest device above the state, or `nil` |
+| `enum_ids`, `enum_names` | the enums (rooms, functions) the state or one of its parents is in |
+
+Names are read from the objects when an event fires and kept for five minutes, so a rename shows up
+within that time.
 
 ## Schedules
 
@@ -54,6 +75,20 @@ end)
 
 Five cron fields, or six with seconds first (`"*/10 * * * * *"` runs every ten seconds). The clock
 button in the toolbar opens a cron editor and writes the call for you.
+
+### Sun times
+
+```lua
+schedule({ astro = "sunset", shift = -15 }, function()
+    set_state("0_userdata.0.outside_lights", true)
+end)
+```
+
+`astro` is one of `sunrise`, `sunriseEnd`, `goldenHourEnd`, `solarNoon`, `goldenHour`, `sunsetStart`,
+`sunset`, `dusk`, `nauticalDusk`, `night`, `nadir`, `nightEnd`, `nauticalDawn`, `dawn`. `shift` moves it
+by that many minutes (negative: earlier). The times come from the latitude and longitude in the
+ioBroker system settings; without them the script does not start. On days when an event does not
+happen (far north in summer), that day is skipped.
 
 ## Reading and writing states
 

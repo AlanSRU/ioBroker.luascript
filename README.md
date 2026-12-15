@@ -42,6 +42,12 @@ The API so far:
 - `on({id=..., change="ne", ack=true, val_gt=25, ...}, fn)`: conditions, named like the
   [python engine](https://github.com/ioBroker/ioBroker.python)'s: `change`, and `val`/`ack`/`q`/`from`/`ts`/`lc`
   with `_ne`/`_gt`/`_ge`/`_lt`/`_le` and `old_` variants. An unknown key (`valGt`) stops the script at start
+- the event also has `name`, `common`, `channel_id`/`channel_name`, `device_id`/`device_name`,
+  `enum_ids`/`enum_names` (python engine names); names cached for five minutes, enums followed live
+- `on({enum_name="Living room", ...}, fn)` or `enum_id`: every state in the enum (members may be channels
+  or devices), `id` optional; conditions on `name`, `channel_*`, `device_*` too
+- `schedule({astro="sunset", shift=-15}, fn)`: sun times from the system location
+  ([suncalc2](https://www.npmjs.com/package/suncalc2), as the javascript adapter uses)
 - `set_timeout(fn, ms)`, `set_interval(fn, ms)` (at least 100 ms), `clear_timer(id)`: up to 1000 per script,
   stopped with the script
 - `send_to(instance, command, message)`: fire-and-forget
