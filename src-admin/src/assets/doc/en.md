@@ -202,6 +202,47 @@ end)
 `on_stop` handlers run when the script is disabled, edited or the adapter stops. Subscriptions,
 schedules and timers are removed for you.
 
+## Coming from JavaScript
+
+| JavaScript adapter | Lua |
+|---|---|
+| `on('id', obj => {...})` | `on("id", function(event) ... end)` (fires on every write, like `change: 'any'`) |
+| `on({ id, change: 'ne', ack: false }, ...)` | `on({ id = "...", change = "ne", ack = false }, ...)` |
+| `on({ id: [a, b] }, ...)` | `on({ id = { a, b } }, ...)` |
+| `valGt: 5`, `oldVal: 1`, `channelName: 'x'` | `val_gt = 5`, `old_val = 1`, `channel_name = "x"` (snake_case) |
+| `on({ enumName: 'Kitchen' }, ...)` | `on({ enum_name = "Kitchen" }, ...)` |
+| `obj.state.val`, `obj.oldState.val` | `event.state.val`, `event.old_state.val` (`old_state` may be `nil`) |
+| `obj.common.name`, `obj.channelName`, `obj.enumNames` | `event.name`, `event.channel_name`, `event.enum_names` |
+| `schedule('0 7 * * *', fn)` | `schedule("0 7 * * *", fn)` |
+| `schedule({ astro: 'sunset', shift: 15 }, fn)` | `schedule({ astro = "sunset", shift = 15 }, fn)` |
+| `getAstroDate('sunset')` | `get_astro("sunset")` (seconds, today only) |
+| `compareTime(...)`, `isAstroDay()` | `os.time() > get_astro("sunset")` |
+| `getState(id).val` | `get_state(id).val` (`nil` if it does not exist; check before `.val`) |
+| `existsState(id)` | `get_state(id) ~= nil` |
+| `setState(id, val, ack)` | `set_state(id, val, ack)` |
+| `createState(id, initial, common)` | `create_state(id, initial, common)` (only below `0_userdata.0` or this instance) |
+| `getObject(id)` | `get_object(id)` (`type` and `common` only) |
+| `sendTo(instance, command, message)` | `send_to(instance, command, message)` (no reply callback) |
+| `setTimeout(fn, ms)` / `clearTimeout(t)` | `set_timeout(fn, ms)` / `clear_timer(t)` |
+| `setInterval(fn, ms)` / `clearInterval(t)` | `set_interval(fn, ms)` / `clear_timer(t)` |
+| `onStop(fn)` | `on_stop(fn)` |
+| `log(msg)`, `log(msg, 'warn')` | `log.info(msg)`, `log.warn(msg)` |
+| `SECRETS.Name.field` | `SECRETS.Name.field` (switched off unless the instance setting allows it) |
+| `` `${a} is ${b}` `` | `a .. " is " .. tostring(b)` or `string.format("%s is %s", a, b)` |
+| `arr.length`, `arr[0]` | `#arr`, `arr[1]` (tables count from 1) |
+| `a === b`, `a !== b`, `!a`, `a && b` | `a == b`, `a ~= b`, `not a`, `a and b` |
+| `null`, `undefined` | `nil` (and only `nil` and `false` count as false: `0` and `""` are true) |
+
+Things to watch for:
+
+- **Only `nil` and `false` are false.** `if state.val then` is true for `0` and `""`, unlike JavaScript.
+- **Lists start at 1.** `for i, v in ipairs(list)` walks a list; `for k, v in pairs(t)` walks any table.
+- **Concatenate with `..`**, and call `tostring()` on numbers, booleans and `nil` first: `"x=" .. nil` is an error.
+- **`local` everywhere.** A variable without `local` is global to the script (not to other scripts).
+- **A function cannot see its own `local` while it is being defined:** declare first (`local t`), then assign
+  (`t = set_interval(...)`) when a timer needs to clear itself.
+- **No JSON, `$()` selectors, HTTP, files, `exec` or `require`.** Use an enum trigger instead of `$()`.
+
 ## What is not available
 
 The sandbox has no `io`, `os.execute`, `require`, `debug`, `dofile`, `loadfile` or precompiled
