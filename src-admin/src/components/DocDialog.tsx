@@ -5,14 +5,11 @@ import { I18n } from '@iobroker/gui-components';
 
 import { Markdown } from './Markdown';
 import { headings } from '../markdown';
-import enDoc from '../assets/doc/en.md?raw';
-import { ADAPTER } from '../engine';
-// No German text yet: German users get the English one.
-const deDoc = enDoc;
+import { ENGINE } from '../engine';
+import type { EngineText } from '../types';
 
 /** Where the reader was, so the help reopens there rather than at the top. */
-const SCROLL_KEY = `${ADAPTER}.docScroll`;
-const DOCS: Record<string, string> = { en: enDoc, de: deDoc };
+const SCROLL_KEY = `${ENGINE.storagePrefix}.docScroll`;
 
 function readNumber(key: string): number {
     const stored = Number(window.localStorage.getItem(key));
@@ -20,18 +17,20 @@ function readNumber(key: string): number {
 }
 
 interface DocDialogProps {
+    /** The help, as Markdown per language. */
+    docs: EngineText;
     onClose: () => void;
     /** Toggling the contents list is remembered by the caller, next to the other layout switches. */
     showContents: boolean;
     onToggleContents: () => void;
 }
 
-export function DocDialog({ onClose, showContents, onToggleContents }: DocDialogProps): JSX.Element {
+export function DocDialog({ docs, onClose, showContents, onToggleContents }: DocDialogProps): JSX.Element {
     const text = useRef<HTMLDivElement>(null);
 
     // Only the languages the documentation is actually written in; anything else reads English
     // rather than an empty page.
-    const source = DOCS[I18n.getLanguage()] || DOCS.en;
+    const source = docs[I18n.getLanguage()] || docs.en;
     const contents = useMemo(() => headings(source), [source]);
 
     // Restore after the text is on screen -- scrollTop before the content has a height clamps to 0.

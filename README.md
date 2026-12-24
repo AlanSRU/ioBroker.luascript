@@ -1,152 +1,170 @@
-# ioBroker.luascript (spike)
+![Logo](admin/luascript.png)
 
-A proof of concept: an ioBroker script engine for **Lua**, in which every script runs in its own
-sandboxed Lua 5.4 state with its own **CPU budget** and **memory cap**.
+# ioBroker.luascript
 
-> **Status: spike.** It answers whether such an engine is feasible. It is not an adapter to install on a
-> real system: there is no editor yet, and scripts are created as objects by hand.
+[![NPM version](https://img.shields.io/npm/v/iobroker.luascript.svg)](https://www.npmjs.com/package/iobroker.luascript)
+[![Downloads](https://img.shields.io/npm/dm/iobroker.luascript.svg)](https://www.npmjs.com/package/iobroker.luascript)
+![Number of Installations](https://iobroker.live/badges/luascript-installed.svg)
+![Current version in stable repository](https://iobroker.live/badges/luascript-stable.svg)
 
-## Why Lua
+[![NPM](https://nodei.co/npm/iobroker.luascript.png?downloads=true)](https://nodei.co/npm/iobroker.luascript/)
 
-The `javascript` adapter (Node `vm`) and the `python` adapter (asyncio) run every script in one
-process and one event loop. A script with an endless loop stalls all of them. A Lua state from
-[wasmoon](https://github.com/ceifa/wasmoon) (Lua compiled to WebAssembly) can be given hard limits:
+**Tests:** ![Test and Release](https://github.com/AlanSRU/ioBroker.luascript/workflows/Test%20and%20Release/badge.svg)
 
-- **CPU:** an instruction-count hook stops a handler that runs longer than its budget (200 ms by default).
-- **Memory:** each state has its own allocation limit (8 MB by default).
-- **Sandbox:** no `io`, `os.execute`, `require`, `debug`, no precompiled bytecode, and events
-  arrive as plain Lua tables with no path back into JavaScript.
+## Lua script engine for ioBroker
 
-A script that exceeds a limit is stopped, and the other scripts carry on. Both limits are set in the
-instance settings (CPU 10–10000 ms, memory 1–256 MB).
+Write ioBroker logic scripts in [Lua](https://www.lua.org/). It works like the `javascript` and
+`python` script engines: scripts react to state changes, run on schedules and sun times, and read and
+write states. They are edited in their own "Lua scripts" tab in admin.
 
-## What a script looks like
+What makes it different is that **every script runs in its own Lua state, with its own CPU budget
+and memory cap**. In the `javascript` adapter all scripts share one process and one event loop, so a
+single endless loop or memory leak stalls or restarts all of them. Here, a script that runs too long
+or uses too much memory is stopped on its own, its problem is reported in a state, and every other
+script carries on.
 
 ```lua
-on("0_userdata.0.in", function(e)
-    log.info("in=" .. tostring(e.state.val) .. " old=" .. tostring(e.old_state and e.old_state.val))
-    set_state("0_userdata.0.out", e.state.val * 2, true)
+on({ id = "hue.0.hall.motion", val = true, change = "ne" }, function(e)
+    if os.time() > get_astro("sunset") then
+        set_state("hue.0.hall.lamp.on", true)
+        log.info("hall light on after motion")
+    end
 end)
 
-schedule("0 7 * * *", function()
-    local s = get_state("0_userdata.0.in")
-    log.info("in at 07:00 was " .. tostring(s and s.val))
+schedule({ astro = "sunrise", shift = 30 }, function()
+    set_state("hue.0.hall.lamp.on", false)
 end)
-
-on_stop(function() log.info("bye") end)
 ```
 
-The API so far:
+## Requirements
 
-- `on(pattern, fn)`: `*` is the only wildcard; `fn` gets `{id, state, old_state}`; fires on every write
-- `on({id=..., change="ne", ack=true, val_gt=25, ...}, fn)`: conditions, named like the
-  [python engine](https://github.com/ioBroker/ioBroker.python)'s: `change`, and `val`/`ack`/`q`/`from`/`ts`/`lc`
-  with `_ne`/`_gt`/`_ge`/`_lt`/`_le` and `old_` variants. An unknown key (`valGt`) stops the script at start
-- the event also has `name`, `common`, `channel_id`/`channel_name`, `device_id`/`device_name`,
-  `enum_ids`/`enum_names` (python engine names); names cached for five minutes, enums followed live
-- `on({enum_name="Living room", ...}, fn)` or `enum_id`: every state in the enum (members may be channels
-  or devices), `id` optional; conditions on `name`, `channel_*`, `device_*` too
-- `schedule({astro="sunset", shift=-15}, fn)`: sun times from the system location
-  ([suncalc2](https://www.npmjs.com/package/suncalc2), as the javascript adapter uses)
-- `set_timeout(fn, ms)`, `set_interval(fn, ms)` (at least 100 ms), `clear_timer(id)`: up to 1000 per script,
-  stopped with the script
-- `send_to(instance, command, message)`: fire-and-forget
-- `get_object(id)`: `{type, common}` or nil; no `native`, and `system.*` is refused
-- `create_state(id, initial, common)`: below `0_userdata.0` or the running instance (`luascript.N`) only;
-  a bare name goes below the instance; returns false and changes nothing if it exists
-- `get_astro(name, shift, days)`: a sun time in seconds (today unless `days` says otherwise), to compare with `os.time()`
-- `json.decode(text)`, `json.encode(value)`: arrays count from 1, `null` becomes `nil`
-- `SECRETS.Name.field`: the central credential store, decrypted, read-only. **Off by default** (the
-  javascript and python engines default to on), switched on per instance
-- `schedule(cron, fn)`: 5 fields, or 6 with seconds first ([croner](https://github.com/hexagon/croner));
-  returns an id for `clear_schedule(id)` (astro schedules too)
-- `get_state(id)`: returns `{val, ack, ts, ...}` or `nil`; reads the database, so it waits
-- `set_state(id, val, ack)`
-- `log.info/warn/error/debug`, `on_stop(fn)`
+- js-controller 7.2.2 or newer (8.x tested)
+- admin 7.6.20 or newer
+- Node.js 22 or newer
 
-Scripts are ordinary script objects, routed by `common.engine` the same way `javascript` and
-`python` scripts are. Several instances can run side by side, each with its own limits and its own
-scripts (those whose `common.engine` names it):
+Lua itself is built in (Lua 5.4 compiled to WebAssembly through [wasmoon](https://github.com/ceifa/wasmoon)),
+so nothing has to be installed on the host.
 
-```json
-{
-  "_id": "script.lua.test.double",
-  "type": "script",
-  "common": {
-    "engineType": "Lua/lua",
-    "engine": "system.adapter.luascript.0",
-    "enabled": true,
-    "source": "..."
-  }
-}
-```
+## Settings
+
+| Setting | Default | What it does |
+|---|---|---|
+| CPU time per run | 200 ms (10–10000) | How long one handler, schedule or script body may run before the script is stopped. Waiting for `get_state` is not counted. |
+| Memory per script | 8 MB (1–256) | The most memory one script may use. |
+| Allow scripts to read the credentials | off | Lets scripts read the central credential store through `SECRETS`. The `javascript` and `python` engines allow this by default; here it has to be switched on. |
+| Allow scripts to make HTTP requests | off | Lets scripts use `http.get`, `http.post` and `http.request`. |
+| Allowed hosts | empty | The hosts those requests may reach, one per line: `api.example.com`, `192.168.1.20:8080` (that port only) or `*.example.com` (every subdomain). Nothing else can be reached, and redirects are not followed. |
+
+Several instances can run side by side, for example one with tight limits and one with generous
+ones. Each instance runs the scripts assigned to it in the editor.
+
+## Writing scripts
+
+Open the **Lua scripts** tab in admin. It has a script tree with folders, an editor with Lua
+highlighting, completions and a syntax check as you type, a state picker, a cron editor, and a log pane
+per script. The **help** button opens the full API reference, including a table for people coming from
+the `javascript` adapter.
+
+The API in short:
+
+| Area | Functions |
+|---|---|
+| Triggers | `on(id, fn)`; `on({ id = ..., change = "ne", ack = true, val_gt = 25, ... }, fn)`; `on({ enum_name = "Living room" }, fn)` for every state in a room or function |
+| Event | `e.id`, `e.state`, `e.old_state`, `e.name`, `e.common`, `e.channel_id`/`_name`, `e.device_id`/`_name`, `e.enum_ids`/`_names` |
+| Schedules | `schedule("0 7 * * *", fn)` (cron, optional seconds); `schedule({ astro = "sunset", shift = -15 }, fn)`; `clear_schedule(id)` |
+| Sun times | `get_astro("sunset", shift, days)`: seconds, to compare with `os.time()` |
+| States | `get_state(id)`, `set_state(id, val, ack)`, `create_state(id, initial, common)`, `get_object(id)` |
+| Timers | `set_timeout(fn, ms)`, `set_interval(fn, ms)`, `clear_timer(id)` |
+| Messages | `send_to(instance, command, message)`; `send_to_wait(instance, command, message, timeout_ms)` returns the reply |
+| HTTP | `http.get(url, opts)`, `http.post(url, body, opts)`, `http.request{ method, url, headers, body, timeout }`: `{ status, headers, body }`, allowed hosts only |
+| Other | `json.decode`/`json.encode`, `SECRETS.Name.field`, `log.info/warn/error/debug`, `on_stop(fn)` |
+
+A bare name such as `"visitors"` means a state below the running instance (`luascript.0.visitors`).
+`create_state` creates states only below `0_userdata.0` or the running instance.
+
+Trigger conditions use the same names as the `python` engine (`change`, `val`, `ack`, `q`, `from`,
+`ts`, `lc`, with `_ne`/`_gt`/`_ge`/`_lt`/`_le` and `old_` variants). A misspelt condition stops the
+script at start with a hint, so it can't turn into a trigger that fires on everything.
+
+## Limits and the sandbox
+
+- **CPU:** a handler that runs longer than its budget is stopped, along with its script. The budget
+  applies to each stretch of work, so waiting for the database, an HTTP answer or a reply does not count.
+  A handler that waits for more than 60 s in total is stopped as well. When the overrun happens inside a coroutine the script
+  created itself, and the script catches the error from `coroutine.resume`, only that coroutine is
+  stopped: the script carries on and no problem is reported.
+- **What the CPU budget cannot interrupt:** a single library call, such as a very slow `string.find`
+  pattern, runs to its end, and so does `__gc` cleanup code. Keep patterns simple on long text.
+- **Memory:** a script that grows past its cap is stopped.
+- **What scripts cannot do:** read or write files, run programs, load modules (`require`), reach any
+  host that is not on the HTTP allow list (none, unless HTTP is switched on), or reach into the
+  adapter's JavaScript. `os` offers only `time`, `clock`, `date` and
+  `difftime`. Scripts talk to the rest of the system through states, `send_to` and the functions above.
+
+The limits and the sandbox protect your system from runaway and buggy scripts. They are not designed
+as a security boundary for code from people you don't trust: like every script engine, a script can
+switch anything the adapter can switch.
 
 ## Script status
 
-Each script gets a boolean state `luascript.<instance>.scriptProblem.<name>`. It is `true` while the script
-is stopped because it failed to start, threw at the top level or exceeded a limit, and `false` once it
-runs again. The script object itself stays enabled.
+Each script gets a state `luascript.<instance>.scriptProblem.<name>`. It is `true` while the script is
+stopped because it failed to start, threw an error at the top level or went over a limit, and `false`
+once it runs again. The script stays enabled, so fixing and saving it is enough to bring it back. The
+log says which limit was hit.
 
-## Results
+## Known limitations
 
-Tests (`npm test`, Node 22+) cover a normal handler, a runaway handler, a runaway top-level body,
-a memory hog, an ordinary error, the sandbox, editing a running script, `get_state` (also when the
-read is slower than the CPU budget), `schedule` and a bad cron expression.
+- No file access, and HTTP only to the hosts on the allow list. Responses are limited to 1 MB.
+- No history queries and no `$()`-style selectors; enum triggers cover rooms and functions.
+- Lua counts from 1, and `nil` ends a list. `json.decode` turns `null` into `nil`.
 
-The same scenarios were run on js-controller 8.0.0 (Debian 12, Node 24), with `javascript` and
-`python` instances on the same host:
+## Credits
 
-| Scenario | Result |
-|---|---|
-| `while true do end` in a handler | stopped after 202 ms, script shut down |
-| unbounded memory growth | stopped at the 8 MB cap after 110 ms |
-| a well-behaved script next to both | handled every event, including those straight after each kill |
-| disabling a script | its `on_stop` ran |
-| `get_state` and `schedule` | read back and fired as expected (`*/10 * * * * *`) |
-| `scriptProblem` | `true` for the runaway and the bad cron, back to `false` once fixed |
-| CPU setting of 999999 ms | clamped to 10000 ms |
-| memory | about 20 KiB of Lua heap per idle script; the adapter process about 106 MB RSS |
-
-## Things learned about wasmoon
-
-- `enableProxy: false` is required. With proxies on, a script can walk from an event to
-  `constructor.constructor`, which is JavaScript's `Function`.
-- With proxies off, a JavaScript `null` inside a pushed object fails (`reading 'then'`), so nulls are
-  removed before an event is handed over.
-- `functionTimeout` only covers calls from JavaScript into Lua. The top-level body of a script
-  needs a timeout on the global thread.
-- A Lua callback cannot wait for a JavaScript promise directly. With `injectObjects: true` a
-  promise can be awaited, but only inside a coroutine. Every handler therefore runs in its own
-  coroutine, driven by a resume loop: each run between two waits gets the full CPU budget, and time
-  spent waiting for the database is not counted. A wall-clock limit (60 s) still catches a script
-  that waits forever.
-- `thread.run` applies one wall-clock timeout to the whole run, waits included, so it can't be used
-  for this.
-
-## Editor tab
-
-A "Lua scripts" tab in admin: script tree with folders, Monaco editor with Lua highlighting and
-completions for the script API, a syntax check while you type, a state picker, a cron editor, a log
-pane per script, and start/stop/restart. The tab talks to the adapter with three messagebox
-commands: `listScripts`, `reloadScript` and `checkScript`.
-
-The tab is a fork of the [ioBroker.python](https://github.com/ioBroker/ioBroker.python) editor
-tab (MIT, © 2026 Denis Haev, forked at `6ba4a0f`). Everything Lua-specific is in
-`src-admin/src/engine.ts` and `src-admin/src/lua-language.ts`; the rest stays close to upstream.
-
-Build it with `npm run build` (installs and builds `src-admin`, output in `admin/`).
-
-## Layout
-
-- `lib/luaHost.js`: the engine, with no ioBroker dependency
-- `main.js`: a thin ioBroker adapter around it
-- `src-admin/`: the editor tab source
-- `test/`: `node --test`
-
-## License
-
-MIT. The editor tab in `src-admin/` is derived from ioBroker.python and keeps its MIT licence
-(`src-admin/LICENSE`).
+The editor tab is the [ioBroker.python](https://github.com/ioBroker/ioBroker.python) editor
+(MIT, © 2026 Denis Haev), copied from a pinned release with only the Lua-specific parts
+replaced (see `src-admin/upstream.json`). Sun times come from [suncalc2](https://www.npmjs.com/package/suncalc2), as in the
+`javascript` adapter, and cron schedules from [croner](https://github.com/hexagon/croner).
 
 The icon is the [Lua logo](https://www.lua.org/images/), unmodified. Graphic design by Alexandre
 Nakonechnyj, © 1998 Lua.org, free to use under the terms on that page.
+
+Notes from the proof-of-concept phase, including the wasmoon findings, are in
+[docs/spike-notes.md](docs/spike-notes.md).
+
+## Changelog
+<!--
+    Placeholder for the next version (at the beginning of the line):
+    ### **WORK IN PROGRESS**
+-->
+### **WORK IN PROGRESS**
+
+- (Alan Paris) Initial release: Lua scripts with their own CPU and memory limits, trigger conditions,
+  enum triggers, cron and astro schedules, timers, JSON, credentials, replies from `send_to_wait`,
+  HTTP to allowed hosts (off by default), and an editor tab in admin
+
+## License
+
+MIT License
+
+Copyright (c) 2026 Alan Paris <alan.paris@scottish.rugby>
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+The editor tab in `src-admin/` is derived from ioBroker.python and keeps its MIT licence
+(`src-admin/LICENSE`).

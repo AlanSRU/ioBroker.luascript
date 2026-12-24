@@ -1,0 +1,28 @@
+{
+    "repo": "ioBroker/ioBroker.python",
+    "ref": "v0.0.12",
+    "skip": [
+        "package.json",
+        "package-lock.json",
+        "tab.html",
+        "src/engine.ts",
+        "src/log.ts",
+        "src/python-language.ts",
+        "src/completions.ts",
+        "src/monaco-python.d.ts",
+        "src/assets/doc/"
+    ],
+    "own": [
+        "LICENSE",
+        "upstream.json",
+        "sync-upstream.mjs",
+        "package.json",
+        "package-lock.json",
+        "tab.html",
+        "src/engine.ts",
+        "src/log.ts",
+        "src/lua-language.ts",
+        "src/monaco-lua.d.ts",
+        "src/assets/doc/"
+    ]
+}

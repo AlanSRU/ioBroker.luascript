@@ -128,6 +128,11 @@ end
 - `set_state(id, val, ack)` writes a state. Leave `ack` out (or `false`) to send a command, `true`
   to report a value.
 
+A bare name such as `"visitors"` means a state below the running instance (`luascript.0.visitors`
+on instance 0), in `get_state`, `set_state`, `get_object`, `on` and `create_state` alike. An id that
+starts with an instance (`hue.0.…`, `0_userdata.0.…`, `alias.0.…`) is used as it is. Patterns with
+`*` are never changed, so `on("*.temperature", fn)` still matches across the whole system.
+
 The `{}` button in the toolbar opens the state picker and inserts the id at the caret.
 
 ### Objects
@@ -197,6 +202,38 @@ send_to("telegram.0", "send", { text = "Door open" })
 
 `send_to(instance, command, message)` sends a message and does not wait for an answer.
 
+```lua
+local reply = send_to_wait("sql.0", "query", "SELECT COUNT(*) AS n FROM datapoints")
+log.info("rows: " .. tostring(reply.result[1].n))
+```
+
+`send_to_wait(instance, command, message, timeout_ms)` sends the message and waits for the reply,
+which it returns. It waits 10 s unless you give a timeout (30 s at most); no reply in time is an
+error, which `pcall` can catch. The wait does not count as CPU time.
+
+## HTTP
+
+```lua
+local r = http.get("https://api.example.com/temperature", { timeout = 5000 })
+if r.status == 200 then
+    set_state("outside.temperature", json.decode(r.body).value, true)
+end
+
+http.post("http://192.168.1.20/api/scene", { scene = "evening" })   -- a table is sent as JSON
+http.request{ method = "PUT", url = "http://192.168.1.20/api/x", headers = { ["X-Key"] = "..." }, body = "raw" }
+```
+
+HTTP is **off by default**: tick "Allow scripts to make HTTP requests" in the instance settings and
+list the hosts scripts may reach under "Allowed hosts", one per line: `api.example.com`,
+`192.168.1.20:8080` (only that port), or `*.example.com` (every subdomain). A host that is not on the
+list is an error.
+
+Each call returns `{ status, headers, body }`. Any status, 404 or 500 included, is an answer; a
+refused host, a timeout or a failed connection is an error. `headers` has lower-case names and `body`
+is text, at most 1 MB. Redirects are not followed: a 3xx comes back with `r.headers.location`, and a
+request to that address is checked against the list like any other. The timeout is 10 s unless you
+give one (30 s at most), and the wait does not count as CPU time.
+
 ## Credentials
 
 ```lua
@@ -249,7 +286,9 @@ schedules and timers are removed for you.
 | `setState(id, val, ack)` | `set_state(id, val, ack)` |
 | `createState(id, initial, common)` | `create_state(id, initial, common)` (only below `0_userdata.0` or this instance) |
 | `getObject(id)` | `get_object(id)` (`type` and `common` only) |
-| `sendTo(instance, command, message)` | `send_to(instance, command, message)` (no reply callback) |
+| `sendTo(instance, command, message)` | `send_to(instance, command, message)` |
+| `sendTo(instance, command, message, reply => {...})` | `local reply = send_to_wait(instance, command, message)` |
+| `httpGet(url, (err, res) => {...})` | `local r = http.get(url)` (hosts on the allow list only) |
 | `setTimeout(fn, ms)` / `clearTimeout(t)` | `set_timeout(fn, ms)` / `clear_timer(t)` |
 | `setInterval(fn, ms)` / `clearInterval(t)` | `set_interval(fn, ms)` / `clear_timer(t)` |
 | `onStop(fn)` | `on_stop(fn)` |
@@ -271,7 +310,8 @@ Things to watch for:
 - **`local` everywhere.** A variable without `local` is global to the script (not to other scripts).
 - **A function cannot see its own `local` while it is being defined:** declare first (`local t`), then assign
   (`t = set_interval(...)`) when a timer needs to clear itself.
-- **No `$()` selectors, HTTP, files, `exec` or `require`.** Use an enum trigger instead of `$()`.
+- **No `$()` selectors, files, `exec` or `require`.** Use an enum trigger instead of `$()`. HTTP only
+  reaches the hosts on the instance's allow list.
 
 ## What is not available
 
@@ -285,5 +325,5 @@ bytecode. `os` offers only `time`, `clock`, `date` and `difftime`. `load` accept
 | CPU time per run | 200 ms | 10–10000 ms |
 | Memory per script | 8 MB | 1–256 MB |
 
-"Per run" is one handler call, or one stretch between two `get_state` waits. A script that waits
-longer than 60 s in total is stopped as well.
+"Per run" is one handler call, or one stretch between two waits (`get_state`, `http`,
+`send_to_wait` ...). A handler that waits longer than 60 s in total is stopped as well.

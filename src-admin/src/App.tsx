@@ -58,26 +58,36 @@ import {
 import { CodeEditor, forgetModel, showProblems, type CodeEditorHandle } from './components/CodeEditor';
 import { ScriptTabs } from './components/ScriptTabs';
 import { DocDialog } from './components/DocDialog';
-import { parseLog, type RawLog } from './log';
-import { type Problem } from './lua-language';
-import { ADAPTER, FEATURES, cronSnippet } from './engine';
+import { ENGINE } from './engine';
 import { FOLLOW, LogPane } from './components/LogPane';
 import { ScriptTree } from './components/ScriptTree';
 import {
     allFolderIds,
     buildTree,
+    engineText,
     ENGINE_TYPE,
     PREFIX,
     TEMPLATE,
     type FolderObject,
     type LogLine,
+    type Problem,
+    type RawLog,
     type ScriptObject,
+    type SecretInfo,
     type TreeNode,
 } from './types';
 
 import enLang from './i18n/en.json';
 import deLang from './i18n/de.json';
 import ruLang from './i18n/ru.json';
+import ptLang from './i18n/pt.json';
+import nlLang from './i18n/nl.json';
+import frLang from './i18n/fr.json';
+import itLang from './i18n/it.json';
+import esLang from './i18n/es.json';
+import plLang from './i18n/pl.json';
+import ukLang from './i18n/uk.json';
+import zhCnLang from './i18n/zh-cn.json';
 
 /** Remembered pane sizes; a corrupt or missing entry falls back to the default. */
 function readSizes(key: string, fallback: [number, number]): [number, number] {
@@ -133,10 +143,10 @@ function trimPerSource(lines: LogLine[], limit: number): LogLine[] {
     return kept.reverse();
 }
 
-const SESSION_KEY = `${ADAPTER}.session`;
+const SESSION_KEY = `${ENGINE.storagePrefix}.session`;
 
 /** Every instance's alive flag, as one subscription. */
-const ALIVE_PATTERN = `system.adapter.${ADAPTER}.*.alive`;
+const ALIVE_PATTERN = `system.adapter.${ENGINE.adapter}.*.alive`;
 
 function readSession(): Partial<Session> {
     try {
@@ -156,7 +166,7 @@ function readSession(): Partial<Session> {
 /**
  * An ioBroker ID as it appears in the source: no whitespace or quotes, and at least one dot.
  *
- * The dot is what keeps `state`, `id` and other plain Lua words from being offered to the
+ * The dot is what keeps `state`, `id` and other plain Python words from being offered to the
  * picker as if they were object IDs.
  */
 const OBJECT_ID = /^[^\s"'`]+\.[^\s"'`]+$/;
@@ -190,7 +200,7 @@ interface AppState extends GenericAppState {
     /** The text being edited, per open tab -- so a tab keeps unsaved work while another is shown. */
     sources: Record<string, string>;
     running: string[];
-    /** Every engine instance on the box. Scripts are shown for all of them at once. */
+    /** Every python instance on the box. Scripts are shown for all of them at once. */
     instances: string[];
     logs: LogLine[];
     maxLogLines: number;
@@ -251,7 +261,19 @@ export default class App extends GenericApp<AppProps, AppState> {
         super(props, {
             // @ts-expect-error the settings type wants the class, the value is the class
             Connection: AdminConnection,
-            translations: { en: enLang, de: deLang, ru: ruLang },
+            translations: {
+                en: enLang,
+                de: deLang,
+                ru: ruLang,
+                pt: ptLang,
+                nl: nlLang,
+                fr: frLang,
+                it: itLang,
+                es: esLang,
+                pl: plLang,
+                uk: ukLang,
+                'zh-cn': zhCnLang,
+            },
             // A tab manages objects, it does not edit this instance's own configuration.
             bottomButtons: false,
             socket: { autoSubscribeLog: true },
@@ -281,17 +303,17 @@ export default class App extends GenericApp<AppProps, AppState> {
             alive: {},
             activeFolder: '',
             dragOver: null,
-            logFilter: window.localStorage.getItem(`${ADAPTER}.logFilter`) ?? FOLLOW,
-            autoScroll: window.localStorage.getItem(`${ADAPTER}.autoScroll`) !== 'false',
-            logOnRight: window.localStorage.getItem(`${ADAPTER}.logOnRight`) === 'true',
-            hideLog: window.localStorage.getItem(`${ADAPTER}.hideLog`) === 'true',
-            hideList: window.localStorage.getItem(`${ADAPTER}.hideList`) === 'true',
+            logFilter: window.localStorage.getItem(`${ENGINE.storagePrefix}.logFilter`) ?? FOLLOW,
+            autoScroll: window.localStorage.getItem(`${ENGINE.storagePrefix}.autoScroll`) !== 'false',
+            logOnRight: window.localStorage.getItem(`${ENGINE.storagePrefix}.logOnRight`) === 'true',
+            hideLog: window.localStorage.getItem(`${ENGINE.storagePrefix}.hideLog`) === 'true',
+            hideList: window.localStorage.getItem(`${ENGINE.storagePrefix}.hideList`) === 'true',
             showDoc: false,
             formatError: null,
             formatting: false,
-            docContents: window.localStorage.getItem(`${ADAPTER}.docContents`) !== 'false',
-            splitSizes: readSizes(`${ADAPTER}.splitSizes`, [22, 78]),
-            logSizes: readSizes(`${ADAPTER}.logSizes`, [75, 25]),
+            docContents: window.localStorage.getItem(`${ENGINE.storagePrefix}.docContents`) !== 'false',
+            splitSizes: readSizes(`${ENGINE.storagePrefix}.splitSizes`, [22, 78]),
+            logSizes: readSizes(`${ENGINE.storagePrefix}.logSizes`, [75, 25]),
         };
     }
 
@@ -311,7 +333,7 @@ export default class App extends GenericApp<AppProps, AppState> {
     }
 
     /**
-     * The instance that runs a script, e.g. `luascript.0`.
+     * The instance that runs a script, e.g. `python.0`.
      *
      * It is a property of the script -- `common.engine` -- not of the tab. That is what lets one
      * editor manage every instance's scripts at once, the way ioBroker.javascript does, and it is
@@ -335,7 +357,7 @@ export default class App extends GenericApp<AppProps, AppState> {
     /** Flip a remembered layout switch: state and localStorage always move together. */
     private toggle(key: 'autoScroll' | 'logOnRight' | 'hideLog' | 'hideList' | 'docContents'): void {
         const next = !this.state[key];
-        window.localStorage.setItem(`${ADAPTER}.${key}`, String(next));
+        window.localStorage.setItem(`${ENGINE.storagePrefix}.${key}`, String(next));
         this.setState({ [key]: next } as unknown as Pick<AppState, typeof key>);
     }
 
@@ -426,9 +448,10 @@ export default class App extends GenericApp<AppProps, AppState> {
     /**
      * Have the engine check the open script, once the typing stops.
      *
-     * The check runs where the script will run: the engine compiles the text with the same Lua it
-     * runs scripts with, without executing it. The delay is what keeps it from being asked on every
-     * keystroke.
+     * The check runs where the script will run: the same interpreter, the same `compile()` the
+     * engine calls when it loads a script, and ruff from the same environment. Nothing in the
+     * browser could give that answer, and an answer from a different Python would be worse than
+     * none. The delay is what keeps it from being asked on every keystroke.
      */
     private scheduleCheck(): void {
         if (this.checkTimer) {
@@ -469,7 +492,7 @@ export default class App extends GenericApp<AppProps, AppState> {
     private async formatScript(): Promise<void> {
         const { selected, formatting } = this.state;
         const engine = selected ? this.engineOf(selected) : '';
-        if (!engine || formatting) {
+        if (!ENGINE.format || !engine || formatting) {
             return;
         }
 
@@ -558,7 +581,7 @@ export default class App extends GenericApp<AppProps, AppState> {
     // -- data ---------------------------------------------------------------
 
     private async init(): Promise<void> {
-        const found = await this.socket.getAdapterInstances(ADAPTER);
+        const found = await this.socket.getAdapterInstances(ENGINE.adapter);
         const instances = found.map(obj => obj._id.replace('system.adapter.', ''));
 
         const { scripts, folders } = await this.load();
@@ -610,6 +633,9 @@ export default class App extends GenericApp<AppProps, AppState> {
         this.socket.registerLogHandler(this.onLog);
         await this.socket.requireLog(true);
 
+        // Not awaited: the credentials are a convenience for the editor, and an engine that is
+        // slow to answer must not hold the tab's startup up.
+        void this.loadSecrets(instances);
     }
 
     /**
@@ -638,6 +664,13 @@ export default class App extends GenericApp<AppProps, AppState> {
             return;
         }
         this.setState({ alive: { ...this.state.alive, [instance]: running } });
+
+        // An engine that has just come up can answer what one that was down could not, and after a
+        // restart its answer is the current one. Without this the credentials the editor offers are
+        // whatever was true when the tab was opened.
+        if (running) {
+            void this.loadSecrets([instance]);
+        }
     };
 
     private async load(): Promise<{
@@ -715,7 +748,7 @@ export default class App extends GenericApp<AppProps, AppState> {
     private readonly onLog = (message: RawLog): void => {
         // One socket message can carry several records: what the host forwards is a chunk of the
         // process's stdout, not a single line. See log.ts for why `from` cannot do the filtering.
-        const parsed = parseLog(message, this.state.instances);
+        const parsed = ENGINE.parseLog(message, this.state.instances);
         if (!parsed.length) {
             return;
         }
@@ -759,6 +792,38 @@ ${entry.message}`,
             }),
         );
         this.setState({ running: lists.flat() });
+    }
+
+    /**
+     * Ask an engine which credentials exist, so the editor can offer them after `SECRETS.`.
+     *
+     * Only the names and their field names come back; the values never leave the engine. The
+     * credentials are the same for every instance, so the first one that answers settles it.
+     *
+     * Bounded on purpose: a stopped engine never answers and `sendTo` waits rather than rejecting,
+     * so without a limit one stopped instance would keep the rest from ever being asked.
+     */
+    private async loadSecrets(instances: string[]): Promise<void> {
+        // An engine without a secrets store is never asked.
+        const setSecrets = ENGINE.setSecrets;
+        if (!setSecrets) {
+            return;
+        }
+        for (const instance of instances) {
+            try {
+                const answer = await Promise.race([
+                    this.socket.sendTo<{ enabled?: boolean; secrets?: SecretInfo[] }>(instance, 'getSecrets', null),
+                    new Promise<null>(resolve => setTimeout(() => resolve(null), 5000)),
+                ]);
+                if (answer && Array.isArray(answer.secrets)) {
+                    // An instance that forbids reading them reports none, and the editor offers none.
+                    setSecrets(answer.enabled === false ? [] : answer.secrets);
+                    return;
+                }
+            } catch {
+                // This instance cannot say; the next one may.
+            }
+        }
     }
 
     // -- editing ------------------------------------------------------------
@@ -968,6 +1033,39 @@ ${entry.message}`,
     }
 
     /**
+     * Would `id` sit below a script, or (for a script) have scripts below it? Dots in a name make folders, and a
+     * script cannot hold anything: the object tree would get a script with children.
+     */
+    private placementProblem(id: string, isScript: boolean): string | null {
+        const parts = id.substring(PREFIX.length).split('.');
+        for (let i = 1; i < parts.length; i++) {
+            if (this.state.scripts[PREFIX + parts.slice(0, i).join('.')]) {
+                return I18n.t('"%s" is a script, not a folder.', parts.slice(0, i).join('.'));
+            }
+        }
+        if (isScript && Object.keys(this.state.scripts).some(other => other.startsWith(`${id}.`))) {
+            return I18n.t('There are scripts below that name.');
+        }
+        return null;
+    }
+
+    /** Create the folder objects a dotted id implies, so the script does not hang below nothing. */
+    private async createParents(id: string): Promise<void> {
+        const parts = id.substring(PREFIX.length).split('.');
+        for (let i = 1; i < parts.length; i++) {
+            const folder = PREFIX + parts.slice(0, i).join('.');
+            if (!this.state.folders[folder]) {
+                await this.socket.setObject(folder, {
+                    _id: folder,
+                    type: 'channel',
+                    common: { name: parts[i - 1] },
+                    native: {},
+                } as unknown as ioBroker.SettableObject);
+            }
+        }
+    }
+
+    /**
      * Validate a name while it is being typed.
      *
      * Both namespaces are checked, not just the one being created: a script and a folder are both
@@ -993,7 +1091,7 @@ ${entry.message}`,
         if (this.state.folders[id]) {
             return { id, problem: I18n.t('A folder with that name already exists.') };
         }
-        return { id, problem: null };
+        return { id, problem: this.placementProblem(id, true) };
     }
 
     /**
@@ -1022,13 +1120,17 @@ ${entry.message}`,
             return this.showError(I18n.t('That name has no usable characters.'));
         }
         if (!this.defaultInstance) {
-            return this.showError(I18n.t('There is no luascript instance to assign the script to.'));
+            return this.showError(engineText('noInstanceToAssign'));
         }
 
         const folder = this.currentFolder();
         const id = PREFIX + (folder ? `${folder}.${name}` : name);
         if (this.state.scripts[id]) {
             return this.showError(I18n.t('A script with that name already exists.'));
+        }
+        const placement = this.placementProblem(id, true);
+        if (placement) {
+            return this.showError(placement);
         }
 
         const obj = {
@@ -1046,6 +1148,7 @@ ${entry.message}`,
             native: {},
         };
         try {
+            await this.createParents(id);
             await this.socket.setObject(id, obj as unknown as ioBroker.SettableObject);
             this.setState({
                 tabs: this.state.tabs.includes(id) ? this.state.tabs : [...this.state.tabs, id],
@@ -1067,6 +1170,12 @@ ${entry.message}`,
         if (this.state.folders[id]) {
             return this.showError(I18n.t('A folder with that name already exists.'));
         }
+        const placement = this.state.scripts[id]
+            ? I18n.t('A script with that name already exists.')
+            : this.placementProblem(id, false);
+        if (placement) {
+            return this.showError(placement);
+        }
 
         const obj = {
             _id: id,
@@ -1075,6 +1184,7 @@ ${entry.message}`,
             native: {},
         };
         try {
+            await this.createParents(id);
             await this.socket.setObject(id, obj as unknown as ioBroker.SettableObject);
             this.setState({ expanded: [...this.state.expanded, id] });
         } catch (error) {
@@ -1105,6 +1215,11 @@ ${entry.message}`,
         if (this.state.scripts[newId] || this.state.folders[newId]) {
             throw new Error(I18n.t('%s already exists there', newId.substring(PREFIX.length)));
         }
+        const placement = this.placementProblem(newId, true);
+        if (placement) {
+            throw new Error(placement);
+        }
+        await this.createParents(newId);
         await this.socket.setObject(newId, next as unknown as ioBroker.SettableObject);
         this.followRename(scriptId, newId);
         await this.socket.delObject(scriptId);
@@ -1284,10 +1399,10 @@ ${entry.message}`,
                         theme={this.state.theme}
                         types={['state']}
                         // Icons are served from admin's root, but this tab lives under
-                        // /adapter/<name>/ -- without the prefix every adapter icon in the picker
+                        // /adapter/python/ -- without the prefix every adapter icon in the picker
                         // resolves against the tab's own path and renders as a broken image.
                         imagePrefix="../.."
-                        dialogName={`${ADAPTER}ScriptState`}
+                        dialogName={`${ENGINE.storagePrefix}ScriptState`}
                         title={I18n.t('Pick a state')}
                         // Whatever ID the caret was on, so the picker opens on it instead of at
                         // the root -- and its answer then replaces that ID rather than doubling it.
@@ -1316,21 +1431,24 @@ ${entry.message}`,
                         onClose={() => this.setState({ showCron: null })}
                         onOk={cron => {
                             this.setState({ showCron: null });
-                            // The engine's parser (croner) takes 5 fields, or 6 with seconds first.
-                            const value = (cron || '').trim().split(/\s+/).join(' ');
+                            // No more fields than the engine's parser takes; seconds come first, so
+                            // they are what goes.
+                            const fields = (cron || '').trim().split(/\s+/);
+                            const value = fields.slice(-ENGINE.cron.maxFields).join(' ');
                             // An expression that was already there is corrected inside its own
-                            // quotes; a fresh one gets a whole schedule() call written around it.
+                            // quotes; a fresh one is written the way the engine schedules.
                             this.replaceRange(
                                 showCron.start,
                                 showCron.end,
-                                showCron.text ? `"${value}"` : cronSnippet(value),
+                                showCron.text ? `"${value}"` : ENGINE.cron.snippet(value),
                             );
                         }}
                     />
                 ) : null}
 
-                {this.state.showDoc ? (
+                {this.state.showDoc && ENGINE.docs ? (
                     <DocDialog
+                        docs={ENGINE.docs}
                         showContents={this.state.docContents}
                         onToggleContents={() => this.toggle('docContents')}
                         onClose={() => this.setState({ showDoc: false })}
@@ -1915,15 +2033,17 @@ ${entry.message}`,
                         {selected.startsWith(PREFIX) ? selected.substring(PREFIX.length) : selected}
                     </Typography>
 
-                    {/* Formatting needs the engine, because the formatter lives in the engine's
+                    {/* Formatting needs the engine, because the formatter lives in its Python
                         environment -- so the button says that rather than doing nothing. The span
-                        is what lets a disabled button still carry its tooltip. Only for engines
-                        that have a formatter. */}
-                    {FEATURES.format ? (
+                        is what lets a disabled button still carry its tooltip. Hidden for an
+                        engine that has no formatter. */}
+                    {ENGINE.format ? (
                         <Tooltip
                             slotProps={{ popper: { sx: { pointerEvents: 'none' } } }}
                             title={
-                                instanceAlive ? I18n.t('Format the script (Shift+Alt+F)') : I18n.t('Instance is disabled')
+                                instanceAlive
+                                    ? I18n.t('Format the script (Shift+Alt+F)')
+                                    : I18n.t('Instance is disabled')
                             }
                         >
                             <span>
@@ -1968,17 +2088,19 @@ ${entry.message}`,
                             <IconCron fontSize="small" />
                         </IconButton>
                     </Tooltip>
-                    <Tooltip
-                        title={I18n.t('Documentation')}
-                        slotProps={{ popper: { sx: { pointerEvents: 'none' } } }}
-                    >
-                        <IconButton
-                            size="small"
-                            onClick={() => this.setState({ showDoc: true })}
+                    {ENGINE.docs ? (
+                        <Tooltip
+                            title={I18n.t('Documentation')}
+                            slotProps={{ popper: { sx: { pointerEvents: 'none' } } }}
                         >
-                            <IconHelp fontSize="small" />
-                        </IconButton>
-                    </Tooltip>
+                            <IconButton
+                                size="small"
+                                onClick={() => this.setState({ showDoc: true })}
+                            >
+                                <IconHelp fontSize="small" />
+                            </IconButton>
+                        </Tooltip>
+                    ) : null}
                 </Toolbar>
 
                 <CodeEditor
@@ -1987,7 +2109,7 @@ ${entry.message}`,
                     ref={this.editor}
                     onChange={value => this.edit(value)}
                     onSave={() => void this.save()}
-                    onFormat={() => FEATURES.format && void this.formatScript()}
+                    onFormat={() => void this.formatScript()}
                     onScroll={this.rememberScroll}
                 />
             </>
@@ -2060,7 +2182,7 @@ ${entry.message}`,
                 onFilter={filter => {
                     // Remembered like the layout switches: a filter that resets on every reload is
                     // one the user has to set again every time they come back to the same problem.
-                    window.localStorage.setItem(`${ADAPTER}.logFilter`, filter);
+                    window.localStorage.setItem(`${ENGINE.storagePrefix}.logFilter`, filter);
                     this.setState({ logFilter: filter });
                 }}
                 autoScroll={autoScroll}
@@ -2085,7 +2207,7 @@ ${entry.message}`,
                 onResizeFinished={(_pair, sizes) => {
                     const next = sizes as [number, number];
                     this.setState({ logSizes: next });
-                    window.localStorage.setItem(`${ADAPTER}.logSizes`, JSON.stringify(next));
+                    window.localStorage.setItem(`${ENGINE.storagePrefix}.logSizes`, JSON.stringify(next));
                 }}
             >
                 {editor}
@@ -2114,7 +2236,7 @@ ${entry.message}`,
                 <ThemeProvider theme={this.state.theme}>
                     <CssBaseline />
                     <Box sx={{ height: '100%', display: 'flex', flexDirection: 'column' }}>
-                        {/* No instance picker: every engine instance's scripts are in this one
+                        {/* No instance picker: every python instance's scripts are in this one
                             tree, and which instance runs a script is a property of the script --
                             the badge in front of its name, changed through its own dialog. */}
                         <Toolbar
@@ -2136,18 +2258,18 @@ ${entry.message}`,
                             </Tooltip>
                             <Box
                                 component="img"
-                                src={`./${ADAPTER}.svg`}
+                                src={`./${ENGINE.adapter}.svg`}
                                 alt=""
                                 sx={{ width: 24, height: 24 }}
                             />
-                            <Typography sx={{ fontWeight: 600 }}>{I18n.t('Lua scripts')}</Typography>
+                            <Typography sx={{ fontWeight: 600 }}>{engineText('title')}</Typography>
                             <Box sx={{ flex: 1 }} />
                             {!this.state.instances.length ? (
                                 <Typography
                                     variant="caption"
                                     color="warning.main"
                                 >
-                                    {I18n.t('no luascript instance')}
+                                    {engineText('noInstance')}
                                 </Typography>
                             ) : null}
                         </Toolbar>
@@ -2167,7 +2289,10 @@ ${entry.message}`,
                                     onResizeFinished={(_pair, sizes) => {
                                         const next = sizes as [number, number];
                                         this.setState({ splitSizes: next });
-                                        window.localStorage.setItem(`${ADAPTER}.splitSizes`, JSON.stringify(next));
+                                        window.localStorage.setItem(
+                                            `${ENGINE.storagePrefix}.splitSizes`,
+                                            JSON.stringify(next),
+                                        );
                                     }}
                                 >
                                     {this.renderSidebar(tree)}

@@ -6,21 +6,10 @@
  * arrive as normal adapter log messages: `from` is the instance, the level is the real one, and the
  * text is `<instance> (<pid>) [script.lua.x] message`.
  */
-import type { LogLine } from './types';
+import type { ParsedLog, RawLog } from './types';
 
 /** The tag the engine puts in front of every line it can attribute: `[script.lua.folder.name]`. */
 const SCRIPT_TAG = /^\[(script\.[^\]\s]+)\] ?/;
-
-/** A log message as the socket delivers it. */
-export interface RawLog {
-    message: string;
-    from: string;
-    ts: number;
-    severity: string;
-}
-
-/** A log entry before the pane gives it its id. */
-export type ParsedLog = Omit<LogLine, 'id'> & { continuation?: boolean };
 
 function escapeRegExp(text: string): string {
     return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

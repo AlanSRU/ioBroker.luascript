@@ -59,7 +59,7 @@ export const FOLLOW = ' current';
  * two scripts in different folders share a name but never a path, and a name alone would file their
  * lines together.
  *
- * @param id full script id, e.g. `script.lua.rooms.lights`
+ * @param id full script id, e.g. `script.py.rooms.lights`
  */
 function shortId(id: string): string {
     return id.startsWith(PREFIX) ? id.substring(PREFIX.length) : id;

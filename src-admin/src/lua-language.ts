@@ -1,27 +1,13 @@
 /**
- * What Monaco knows about a Lua logic script beyond its colours: completions, and where the
- * problems are.
+ * What Monaco knows about a Lua logic script beyond the editor itself: the grammar and completions.
  *
  * Adapted from ioBroker.python's `python-language.ts` (MIT). The Python version reads its API from
  * the engine's `.pyi` stub; the Lua engine has no stub, so the API is listed here and must be kept
- * in step with `lib/luaHost.js`.
+ * in step with `src/lib/luaHost.ts`.
  */
 import * as monaco from './monaco';
-import { LANGUAGE_ID } from './engine';
-
-/** Owner of the markers this module sets, so it never clears anyone else's. */
-const OWNER = 'lua-engine';
-
-/** One problem, as the engine reports it. */
-export interface Problem {
-    message: string;
-    line: number;
-    column: number;
-    endLine: number;
-    endColumn: number;
-    code: string;
-    severity: string;
-}
+import type { SecretInfo } from './types';
+import { conf as luaConf, language as luaGrammar } from 'monaco-editor/languages/definitions/lua/lua.js';
 
 interface Entry {
     name: string;
@@ -61,6 +47,38 @@ const LOG: Entry[] = ['debug', 'info', 'warn', 'error'].map(level => ({
     detail: '(message)',
     doc: `Write a ${level} line to the ioBroker log, tagged with this script's id.`,
 }));
+
+const HTTP: Entry[] = [
+    {
+        name: 'get',
+        callable: true,
+        detail: '(url, { headers?, timeout? }) -> { status, headers, body }',
+        doc: 'GET a URL on the allow list. Any status is an answer; a refused host, timeout or failed connection is an error.',
+        snippet: 'get("${1:https://}")',
+    },
+    {
+        name: 'post',
+        callable: true,
+        detail: '(url, body, { headers?, timeout? }) -> { status, headers, body }',
+        doc: 'POST to a URL on the allow list. A table body is sent as JSON.',
+        snippet: 'post("${1:https://}", ${2:body})',
+    },
+    {
+        name: 'request',
+        callable: true,
+        detail: '{ method, url, headers?, body?, timeout? } -> { status, headers, body }',
+        doc: 'Any method. Redirects are not followed: a 3xx comes back with `headers.location`.',
+        snippet: 'request{ method = "${1:PUT}", url = "${2:https://}", body = ${3:body} }',
+    },
+];
+
+/** The credentials the engine reported: names and field names, never a value. */
+let secrets: SecretInfo[] = [];
+
+/** Hand the editor the credentials the engine reported, or none when reading them is switched off. */
+export function setSecrets(list: SecretInfo[]): void {
+    secrets = list;
+}
 
 const GLOBALS: Entry[] = [
     {
@@ -115,7 +133,20 @@ const GLOBALS: Entry[] = [
         name: 'send_to',
         callable: true,
         detail: '(instance, command, message)',
-        doc: 'Send a message to another adapter instance, e.g. `send_to("telegram.0", "send", { text = "hi" })`. Fire-and-forget.',
+        doc: 'Send a message to another adapter instance, e.g. `send_to("telegram.0", "send", { text = "hi" })`. Fire-and-forget; `send_to_wait` waits for the reply.',
+    },
+    {
+        name: 'send_to_wait',
+        callable: true,
+        detail: '(instance, command, message, timeout_ms?) -> reply',
+        doc: 'Send a message and wait for the reply, e.g. `local r = send_to_wait("sql.0", "query", "SELECT 1")`. Waits 10 s by default, 30 s at most; no reply in time is an error. The wait does not count as CPU time.',
+        snippet: 'send_to_wait("${1:instance.0}", "${2:command}", ${3:message})',
+    },
+    {
+        name: 'http',
+        callable: false,
+        detail: 'http.get / http.post / http.request',
+        doc: 'HTTP to the hosts on the allow list. Switched off unless "Allow scripts to make HTTP requests" is ticked in the instance settings.',
     },
     {
         name: 'schedule',
@@ -213,6 +244,21 @@ function membersOf(parts: string[], param: string): Entry[] | null {
     if (parts.length === 1 && parts[0] === 'log') {
         return LOG;
     }
+    if (parts.length === 1 && parts[0] === 'http') {
+        return HTTP;
+    }
+    if (parts[0] === 'SECRETS') {
+        if (parts.length === 1) {
+            return secrets.map(secret => ({
+                name: secret.name,
+                callable: false,
+                detail: secret.fields.join(', '),
+                doc: 'A credential of the central store.',
+            }));
+        }
+        const secret = parts.length === 2 ? secrets.find(item => item.name === parts[1]) : undefined;
+        return (secret?.fields || []).map(field => ({ name: field, callable: false, detail: 'string', doc: '' }));
+    }
     if (parts[0] === param) {
         if (parts.length === 1) {
             return EVENT;
@@ -226,14 +272,20 @@ function membersOf(parts: string[], param: string): Entry[] | null {
 
 let registered = false;
 
-/** Register the completion provider once, whatever number of editors come and go. */
-export function registerLanguage(): void {
+/** Register the language and its completion provider once, whatever number of editors come and go. */
+export function registerLuaLanguage(): void {
     if (registered) {
         return;
     }
     registered = true;
 
-    monaco.languages.registerCompletionItemProvider(LANGUAGE_ID, {
+    // Registered eagerly, as upstream does for Python: a lazy grammar is one more request that has to
+    // succeed before anything is coloured.
+    monaco.languages.register({ id: 'lua', extensions: ['.lua'], aliases: ['Lua', 'lua'] });
+    monaco.languages.setLanguageConfiguration('lua', luaConf);
+    monaco.languages.setMonarchTokensProvider('lua', luaGrammar);
+
+    monaco.languages.registerCompletionItemProvider('lua', {
         triggerCharacters: ['.'],
         provideCompletionItems: (model, position) => {
             const upToCursor = model.getValueInRange({
@@ -273,20 +325,4 @@ export function registerLanguage(): void {
             return { suggestions: GLOBALS.map(entry => toCompletion(entry, range)) };
         },
     });
-}
-
-/** Underline what the engine found wrong with a script, or clear it when there is nothing. */
-export function setProblems(model: monaco.editor.ITextModel, problems: Problem[]): void {
-    monaco.editor.setModelMarkers(
-        model,
-        OWNER,
-        problems.map(problem => ({
-            message: problem.code ? `${problem.message} (${problem.code})` : problem.message,
-            severity: problem.severity === 'error' ? monaco.MarkerSeverity.Error : monaco.MarkerSeverity.Warning,
-            startLineNumber: problem.line,
-            startColumn: problem.column,
-            endLineNumber: problem.endLine,
-            endColumn: problem.endColumn,
-        })),
-    );
 }

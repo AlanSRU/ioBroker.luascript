@@ -2,79 +2,137 @@
     "common": {
         "name": "luascript",
         "version": "0.0.8",
-        "title": "Lua scripts (spike)",
+        "news": {
+            "0.1.0": {
+                "en": "Initial release: Lua scripts with their own CPU and memory limits, trigger conditions, enum triggers, cron and astro schedules, timers, JSON, credentials, replies from send_to_wait, HTTP to allowed hosts (off by default) and an editor tab in admin",
+                "de": "Erste Version: Lua-Skripte mit eigenen CPU- und Speichergrenzen, Trigger-Bedingungen, Enum-Triggern, Cron- und Astro-Zeitplänen, Timern, JSON, Zugangsdaten, Antworten über send_to_wait, HTTP zu erlaubten Hosts (standardmäßig aus) und einem Editor-Tab im Admin",
+                "ru": "Первый выпуск: скрипты Lua с собственными ограничениями CPU и памяти, условиями триггеров, триггерами по перечислениям, расписаниями cron и astro, таймерами, JSON, учётными данными, ответами через send_to_wait, HTTP к разрешённым хостам (по умолчанию выключено) и вкладкой редактора в admin",
+                "pt": "Primeira versão: scripts Lua com limites próprios de CPU e memória, condições de gatilho, gatilhos por enumeração, agendamentos cron e astro, temporizadores, JSON, credenciais, respostas com send_to_wait, HTTP para hosts permitidos (desligado por defeito) e uma aba de editor no admin",
+                "nl": "Eerste versie: Lua-scripts met eigen CPU- en geheugenlimieten, triggervoorwaarden, enum-triggers, cron- en astro-schema's, timers, JSON, inloggegevens, antwoorden via send_to_wait, HTTP naar toegestane hosts (standaard uit) en een editortabblad in admin",
+                "fr": "Première version : scripts Lua avec leurs propres limites de CPU et de mémoire, conditions de déclenchement, déclencheurs par énumération, planifications cron et astro, minuteries, JSON, identifiants, réponses avec send_to_wait, HTTP vers les hôtes autorisés (désactivé par défaut) et un onglet d'éditeur dans admin",
+                "it": "Prima versione: script Lua con propri limiti di CPU e memoria, condizioni di attivazione, trigger per enumerazioni, pianificazioni cron e astro, timer, JSON, credenziali, risposte con send_to_wait, HTTP verso host consentiti (disattivato per impostazione predefinita) e una scheda editor in admin",
+                "es": "Primera versión: scripts de Lua con sus propios límites de CPU y memoria, condiciones de disparo, disparadores por enumeración, programaciones cron y astro, temporizadores, JSON, credenciales, respuestas con send_to_wait, HTTP a hosts permitidos (desactivado por defecto) y una pestaña de editor en admin",
+                "pl": "Pierwsze wydanie: skrypty Lua z własnymi limitami CPU i pamięci, warunkami wyzwalaczy, wyzwalaczami według enumeracji, harmonogramami cron i astro, timerami, JSON, danymi uwierzytelniającymi, odpowiedziami przez send_to_wait, HTTP do dozwolonych hostów (domyślnie wyłączone) i kartą edytora w adminie",
+                "uk": "Перший випуск: скрипти Lua з власними обмеженнями CPU та пам'яті, умовами тригерів, тригерами за переліками, розкладами cron і astro, таймерами, JSON, обліковими даними, відповідями через send_to_wait, HTTP до дозволених хостів (типово вимкнено) та вкладкою редактора в admin",
+                "zh-cn": "首次发布：Lua 脚本，每个脚本有自己的 CPU 和内存限制，支持触发条件、枚举触发、cron 和天文计划、定时器、JSON、凭据、send_to_wait 的回复、对允许主机的 HTTP 请求（默认关闭），以及 admin 中的编辑器标签页"
+            }
+        },
         "titleLang": {
-            "en": "Lua scripts (spike)"
+            "en": "Lua scripts",
+            "de": "Lua-Skripte",
+            "ru": "Lua-скрипты",
+            "pt": "Scripts Lua",
+            "nl": "Lua-scripts",
+            "fr": "Scripts Lua",
+            "it": "Script Lua",
+            "es": "Scripts de Lua",
+            "pl": "Skrypty Lua",
+            "uk": "Скрипти Lua",
+            "zh-cn": "Lua脚本"
         },
         "desc": {
-            "en": "Spike: sandboxed Lua script engine with per-script CPU and memory limits"
+            "en": "Script engine for Lua: every script runs in its own sandbox with its own CPU and memory limits, so a runaway script cannot stall the others",
+            "de": "Skript-Engine für Lua: Jedes Skript läuft in seiner eigenen Sandbox mit eigenen CPU- und Speicherlimits, sodass ein außer Kontrolle geratenes Skript die anderen nicht aufhalten kann",
+            "ru": "Механизм сценариев для Lua: каждый сценарий выполняется в собственной песочнице со своими ограничениями по процессору и памяти, поэтому вышедший из-под контроля сценарий не может остановить работу других.",
+            "pt": "Mecanismo de script para Lua: cada script é executado em sua própria sandbox com seus próprios limites de CPU e memória, portanto, um script descontrolado não pode paralisar os outros",
+            "nl": "Scriptengine voor Lua: elk script draait in zijn eigen sandbox met zijn eigen CPU- en geheugenlimieten, zodat een op hol geslagen script de andere niet kan tegenhouden",
+            "fr": "Moteur de script pour Lua : chaque script s'exécute dans son propre bac à sable avec ses propres limites de CPU et de mémoire, donc un script incontrôlable ne peut pas bloquer les autres",
+            "it": "Motore di script per Lua: ogni script viene eseguito nella propria sandbox con i propri limiti di CPU e memoria, quindi uno script in fuga non può bloccare gli altri",
+            "es": "Motor de secuencias de comandos para Lua: cada secuencia de comandos se ejecuta en su propia zona de pruebas con sus propios límites de CPU y memoria, por lo que una secuencia de comandos fuera de control no puede detener a los demás.",
+            "pl": "Silnik skryptowy dla Lua: każdy skrypt działa we własnym piaskownicy z własnymi limitami procesora i pamięci, więc niekontrolowany skrypt nie może zatrzymać pozostałych",
+            "uk": "Механізм сценаріїв для Lua: кожен сценарій виконується у власному пісочнику з власним обмеженням ЦП і пам’яті, тому сценарій, що не працює, не може зупинити роботу інших",
+            "zh-cn": "Lua 脚本引擎：每个脚本都在自己的沙箱中运行，具有自己的 CPU 和内存限制，因此失控的脚本无法阻止其他脚本"
         },
         "authors": [
-            "Alan Paris"
+            "Alan Paris <alan.paris@scottish.rugby>"
         ],
-        "license": "MIT",
+        "keywords": [
+            "lua",
+            "script",
+            "scripting",
+            "logic",
+            "sandbox",
+            "wasm"
+        ],
+        "licenseInformation": {
+            "type": "free",
+            "license": "MIT"
+        },
         "platform": "Javascript/Node.js",
-        "main": "main.js",
+        "icon": "luascript.png",
+        "enabled": true,
+        "extIcon": "https://raw.githubusercontent.com/AlanSRU/ioBroker.luascript/main/admin/luascript.png",
+        "readme": "https://github.com/AlanSRU/ioBroker.luascript/blob/main/README.md",
+        "loglevel": "info",
+        "tier": 3,
         "mode": "daemon",
         "type": "logic",
         "compact": false,
-        "enabled": true,
+        "connectionType": "none",
+        "dataSource": "none",
         "adminUI": {
             "config": "json",
             "tab": "html"
         },
-        "connectionType": "none",
-        "dataSource": "none",
         "dependencies": [
             {
                 "js-controller": ">=7.2.2"
             }
         ],
-        "tier": 3,
-        "news": {
-            "0.0.8": {
-                "en": "Icon: the Lua logo"
-            },
-            "0.0.7": {
-                "en": "json.decode/encode; schedule returns an id for clear_schedule; get_astro for other days"
-            },
-            "0.0.6": {
-                "en": "get_object, create_state, get_astro; SECRETS from the credential store (off by default). Needs js-controller 7.2.2"
-            },
-            "0.0.5": {
-                "en": "Event has name, channel, device and enums; enum triggers; astro schedules"
-            },
-            "0.0.4": {
-                "en": "Trigger conditions for on(), set_timeout/set_interval/clear_timer, send_to"
-            },
-            "0.0.3": {
-                "en": "Editor tab (fork of the ioBroker.python tab): tree, Monaco, syntax check, log pane"
-            },
-            "0.0.2": {
-                "en": "get_state, schedule, configurable limits, scriptProblem states"
-            },
-            "0.0.1": {
-                "en": "Spike: sandboxed Lua scripts with CPU and memory limits"
+        "globalDependencies": [
+            {
+                "admin": ">=7.6.20"
             }
-        },
+        ],
+        "nogit": true,
         "adminTab": {
             "name": {
                 "en": "Lua scripts",
                 "de": "Lua-Skripte",
-                "ru": "Скрипты Lua"
+                "ru": "Lua-скрипты",
+                "pt": "Scripts Lua",
+                "nl": "Lua-scripts",
+                "fr": "Scripts Lua",
+                "it": "Script Lua",
+                "es": "Scripts de Lua",
+                "pl": "Skrypty Lua",
+                "uk": "Скрипти Lua",
+                "zh-cn": "Lua脚本"
             },
             "singleton": true
         },
         "supportedMessages": {
             "custom": true
-        },
-        "icon": "luascript.svg"
+        }
     },
     "native": {
         "cpuMs": 200,
         "memoryMB": 8,
-        "enableSecrets": false
+        "enableSecrets": false,
+        "enableHttp": false,
+        "httpAllow": ""
     },
     "objects": [],
-    "instanceObjects": []
+    "instanceObjects": [
+        {
+            "_id": "scriptProblem",
+            "type": "folder",
+            "common": {
+                "name": {
+                    "en": "Scripts stopped by a problem",
+                    "de": "Durch ein Problem gestoppte Skripte",
+                    "ru": "Скрипты, остановленные из-за проблемы",
+                    "pt": "Scripts parados por um problema",
+                    "nl": "Scripts gestopt door een probleem",
+                    "fr": "Scripts arrêtés par un problème",
+                    "it": "Script fermati da un problema",
+                    "es": "Scripts detenidos por un problema",
+                    "pl": "Skrypty zatrzymane przez problem",
+                    "uk": "Скрипти, зупинені через проблему",
+                    "zh-cn": "因问题而停止的脚本"
+                }
+            },
+            "native": {}
+        }
+    ]
 }
