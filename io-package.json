@@ -1,7 +1,7 @@
 {
     "common": {
         "name": "luascript",
-        "version": "0.0.8",
+        "version": "0.1.0",
         "news": {
             "0.1.0": {
                 "en": "Initial release: Lua scripts with their own CPU and memory limits, trigger conditions, enum triggers, cron and astro schedules, timers, JSON, credentials, replies from send_to_wait, HTTP to allowed hosts (off by default) and an editor tab in admin",

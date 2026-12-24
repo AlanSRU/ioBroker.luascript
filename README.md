@@ -136,7 +136,7 @@ Notes from the proof-of-concept phase, including the wasmoon findings, are in
     Placeholder for the next version (at the beginning of the line):
     ### **WORK IN PROGRESS**
 -->
-### **WORK IN PROGRESS**
+### 0.1.0 (2026-12-24)
 
 - (Alan Paris) Initial release: Lua scripts with their own CPU and memory limits, trigger conditions,
   enum triggers, cron and astro schedules, timers, JSON, credentials, replies from `send_to_wait`,

@@ -1,6 +1,6 @@
 {
   "name": "iobroker.luascript",
-  "version": "0.0.8",
+  "version": "0.1.0",
   "description": "Script engine for Lua: every script runs in its own sandbox with its own CPU and memory limits, so a runaway script cannot stall the others",
   "author": {
     "name": "Alan Paris",
