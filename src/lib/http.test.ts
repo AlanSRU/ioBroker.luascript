@@ -54,6 +54,15 @@ it('allow list: hosts, ports and subdomains', () => {
     assert.equal(ok('https://tado.com/'), false, '*.domain is subdomains only');
     assert.equal(ok('https://nottado.com/'), false);
     assert.equal(ok('http://WEATHER.example/'), true);
+    const p80 = parseAllowList('192.168.1.5:80\n[::1]:80\nhttps://secure.example:443');
+    assert.deepEqual(
+        p80.map(e => `${e.host}:${e.port}`),
+        ['192.168.1.5:80', '[::1]:80', 'secure.example:443'],
+        'a default port written in the entry is kept',
+    );
+    assert.equal(isAllowed(p80, new URL('http://192.168.1.5/')), true);
+    assert.equal(isAllowed(p80, new URL('http://192.168.1.5:8080/')), false, ':80 allows port 80 only');
+    assert.equal(isAllowed(p80, new URL('http://[::1]:8443/')), false);
     assert.deepEqual(parseAllowList(''), []);
 });
 

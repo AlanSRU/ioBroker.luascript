@@ -660,7 +660,7 @@ class LuaScript {
                 () => {
                     handle = null;
                     arm(at);
-                    void this.run(idx, [], `astro ${name}`);
+                    this.run(idx, [], `astro ${name}`).catch(() => {}); // run() reports its own errors
                 },
                 Math.min(MAX_DELAY_MS, Math.max(0, at - Date.now())),
             );
@@ -830,7 +830,7 @@ class LuaScript {
                 if (!every) {
                     this.timers.delete(id);
                 }
-                void this.run(idx, [], every ? 'interval' : 'timeout');
+                this.run(idx, [], every ? 'interval' : 'timeout').catch(() => {}); // run() reports its own errors
             };
             const t = this.api.timers;
             const handle = every ? t.setInterval(fire, delay) : t.setTimeout(fire, delay);

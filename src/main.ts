@@ -261,7 +261,8 @@ class Luascript extends utils.Adapter {
     private async deleteProblem(scriptId: string): Promise<void> {
         const id = `${this.namespace}.${this.problemId(scriptId)}`;
         const obj = await this.getForeignObjectAsync(id);
-        if (!obj) {
+        // only the problem state: a folder of that name holds the problem states of the scripts below it
+        if (obj?.type !== 'state') {
             return;
         }
         if (obj.common?.custom && Object.keys(obj.common.custom).length) {

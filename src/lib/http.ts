@@ -65,7 +65,9 @@ export function parseAllowList(text: string): AllowEntry[] {
                 .replace(/\/.*$/, '');
             try {
                 const url = new URL(`http://${bare}`);
-                return [{ host: url.hostname, port: url.port, subdomains }];
+                // the port as written: URL.port drops one equal to the scheme's default, and '' means any port
+                const port = /(?:^\[[^\]]*\]|^[^:]*):(\d+)$/.exec(bare)?.[1] ?? '';
+                return [{ host: url.hostname, port: port === '' ? '' : String(Number(port)), subdomains }];
             } catch {
                 return [];
             }
@@ -117,15 +119,16 @@ export async function httpRequest(req: HttpRequest, list: AllowEntry[]): Promise
         headers['content-type'] = 'application/json';
     }
     const timeoutMs = Math.min(HTTP_MAX_TIMEOUT_MS, Math.max(100, Number(req.timeoutMs) || HTTP_DEFAULT_TIMEOUT_MS));
+    // the size cap aborts through `abort`; the timeout through its own signal, so no timer to clear
     const abort = new AbortController();
-    const timer = setTimeout(() => abort.abort(), timeoutMs);
+    const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(timeoutMs)]);
     try {
         const res = await fetch(url, {
             method,
             headers,
             body: req.body === undefined || method === 'GET' || method === 'HEAD' ? undefined : String(req.body),
             redirect: 'manual',
-            signal: abort.signal,
+            signal,
         });
         const out: Record<string, string> = {};
         res.headers.forEach((v, k) => (out[k] = v));
@@ -143,7 +146,7 @@ export async function httpRequest(req: HttpRequest, list: AllowEntry[]): Promise
         }
         return { status: res.status, headers: out, body: Buffer.concat(chunks).toString('utf8') };
     } catch (e) {
-        if (abort.signal.aborted && !(e instanceof Error && e.message.startsWith('http:'))) {
+        if ((signal.reason as Error | undefined)?.name === 'TimeoutError') {
             throw new Error(`http: no answer from ${url.host} within ${timeoutMs} ms`);
         }
         if (e instanceof Error && e.message.startsWith('http:')) {
@@ -151,7 +154,5 @@ export async function httpRequest(req: HttpRequest, list: AllowEntry[]): Promise
         }
         const cause = (e as { cause?: { code?: string; message?: string } })?.cause;
         throw new Error(`http: ${url.host}: ${cause?.code || cause?.message || (e as Error)?.message || String(e)}`);
-    } finally {
-        clearTimeout(timer);
     }
 }
