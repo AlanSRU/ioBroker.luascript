@@ -1,4 +1,5 @@
 {
+    "\"%s\" is a script, not a folder.": "«%s» — это скрипт, а не папка.",
     "%s already exists there": "%s уже существует там",
     "%s has changes that were never saved. Closing the tab throws them away.": "В «%s» есть несохранённые изменения. При закрытии вкладки они будут потеряны.",
     "%s instances": "%s экземпляров",
@@ -46,12 +47,10 @@
     "New folder": "Новая папка",
     "New script": "Новый скрипт",
     "New script in this folder": "Новый скрипт в этой папке",
-    "No Lua scripts yet. Use \"New\" to create one.": "Скриптов Lua пока нет. Нажмите «Создать».",
     "Only an empty folder can be deleted": "Удалить можно только пустую папку",
     "Open script": "Открытый скрипт",
     "Pause script": "Остановить скрипт",
     "Pick a state": "Выбрать состояние",
-    "Lua scripts": "Скрипты Lua",
     "Redo": "Повторить",
     "Rename, or move to another instance": "Переименовать или передать другому экземпляру",
     "Restart script": "Перезапустить скрипт",
@@ -69,11 +68,8 @@
     "Show script list": "Показать список скриптов",
     "Stopped -- click to start": "Остановлен — нажмите, чтобы запустить",
     "That name has no usable characters.": "В имени нет допустимых символов.",
-    "There is no luascript instance to assign the script to.": "Нет экземпляра luascript, которому можно назначить скрипт.",
+    "There are scripts below that name.": "Под этим именем уже есть скрипты.",
     "Undo": "Отменить",
     "Which engine runs this script": "Какой движок выполняет этот скрипт",
-    "no instance": "нет экземпляра",
-    "no luascript instance": "нет экземпляра luascript",
-    "\"%s\" is a script, not a folder.": "«%s» — это скрипт, а не папка.",
-    "There are scripts below that name.": "Под этим именем уже есть скрипты."
+    "no instance": "нет экземпляра"
 }

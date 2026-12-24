@@ -1,4 +1,5 @@
 {
+    "\"%s\" is a script, not a folder.": "\"%s\" is a script, not a folder.",
     "%s already exists there": "%s already exists there",
     "%s has changes that were never saved. Closing the tab throws them away.": "%s has changes that were never saved. Closing the tab throws them away.",
     "%s instances": "%s instances",
@@ -46,12 +47,10 @@
     "New folder": "New folder",
     "New script": "New script",
     "New script in this folder": "New script in this folder",
-    "No Lua scripts yet. Use \"New\" to create one.": "No Lua scripts yet. Use \"New\" to create one.",
     "Only an empty folder can be deleted": "Only an empty folder can be deleted",
     "Open script": "Open script",
     "Pause script": "Pause script",
     "Pick a state": "Pick a state",
-    "Lua scripts": "Lua scripts",
     "Redo": "Redo",
     "Rename, or move to another instance": "Rename, or move to another instance",
     "Restart script": "Restart script",
@@ -69,11 +68,8 @@
     "Show script list": "Show script list",
     "Stopped -- click to start": "Stopped -- click to start",
     "That name has no usable characters.": "That name has no usable characters.",
-    "There is no luascript instance to assign the script to.": "There is no luascript instance to assign the script to.",
+    "There are scripts below that name.": "There are scripts below that name.",
     "Undo": "Undo",
     "Which engine runs this script": "Which engine runs this script",
-    "no instance": "no instance",
-    "no luascript instance": "no luascript instance",
-    "\"%s\" is a script, not a folder.": "\"%s\" is a script, not a folder.",
-    "There are scripts below that name.": "There are scripts below that name."
+    "no instance": "no instance"
 }

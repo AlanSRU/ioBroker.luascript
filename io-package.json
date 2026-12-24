@@ -4,17 +4,17 @@
         "version": "0.0.8",
         "news": {
             "0.1.0": {
-                "en": "Initial release: Lua scripts with their own CPU and memory limits, trigger conditions, enum triggers, cron and astro schedules, timers, JSON, credentials and an editor tab in admin",
-                "de": "Erste Version: Lua-Skripte mit eigenen CPU- und Speichergrenzen, Trigger-Bedingungen, Enum-Triggern, Cron- und Astro-Zeitplänen, Timern, JSON, Zugangsdaten und einem Editor-Tab im Admin",
-                "ru": "Первый выпуск: скрипты Lua с собственными ограничениями CPU и памяти, условиями триггеров, триггерами по перечислениям, расписаниями cron и astro, таймерами, JSON, учётными данными и вкладкой редактора в admin",
-                "pt": "Primeira versão: scripts Lua com limites próprios de CPU e memória, condições de gatilho, gatilhos por enumeração, agendamentos cron e astro, temporizadores, JSON, credenciais e uma aba de editor no admin",
-                "nl": "Eerste versie: Lua-scripts met eigen CPU- en geheugenlimieten, triggervoorwaarden, enum-triggers, cron- en astro-schema's, timers, JSON, inloggegevens en een editortabblad in admin",
-                "fr": "Première version : scripts Lua avec leurs propres limites de CPU et de mémoire, conditions de déclenchement, déclencheurs par énumération, planifications cron et astro, minuteries, JSON, identifiants et un onglet d'éditeur dans admin",
-                "it": "Prima versione: script Lua con propri limiti di CPU e memoria, condizioni di attivazione, trigger per enumerazioni, pianificazioni cron e astro, timer, JSON, credenziali e una scheda editor in admin",
-                "es": "Primera versión: scripts de Lua con sus propios límites de CPU y memoria, condiciones de disparo, disparadores por enumeración, programaciones cron y astro, temporizadores, JSON, credenciales y una pestaña de editor en admin",
-                "pl": "Pierwsze wydanie: skrypty Lua z własnymi limitami CPU i pamięci, warunkami wyzwalaczy, wyzwalaczami według enumeracji, harmonogramami cron i astro, timerami, JSON, danymi uwierzytelniającymi i kartą edytora w adminie",
-                "uk": "Перший випуск: скрипти Lua з власними обмеженнями CPU та пам'яті, умовами тригерів, тригерами за переліками, розкладами cron і astro, таймерами, JSON, обліковими даними та вкладкою редактора в admin",
-                "zh-cn": "首次发布：Lua 脚本，每个脚本有自己的 CPU 和内存限制，支持触发条件、枚举触发、cron 和天文计划、定时器、JSON、凭据，以及 admin 中的编辑器标签页"
+                "en": "Initial release: Lua scripts with their own CPU and memory limits, trigger conditions, enum triggers, cron and astro schedules, timers, JSON, credentials, replies from send_to_wait, HTTP to allowed hosts (off by default) and an editor tab in admin",
+                "de": "Erste Version: Lua-Skripte mit eigenen CPU- und Speichergrenzen, Trigger-Bedingungen, Enum-Triggern, Cron- und Astro-Zeitplänen, Timern, JSON, Zugangsdaten, Antworten über send_to_wait, HTTP zu erlaubten Hosts (standardmäßig aus) und einem Editor-Tab im Admin",
+                "ru": "Первый выпуск: скрипты Lua с собственными ограничениями CPU и памяти, условиями триггеров, триггерами по перечислениям, расписаниями cron и astro, таймерами, JSON, учётными данными, ответами через send_to_wait, HTTP к разрешённым хостам (по умолчанию выключено) и вкладкой редактора в admin",
+                "pt": "Primeira versão: scripts Lua com limites próprios de CPU e memória, condições de gatilho, gatilhos por enumeração, agendamentos cron e astro, temporizadores, JSON, credenciais, respostas com send_to_wait, HTTP para hosts permitidos (desligado por defeito) e uma aba de editor no admin",
+                "nl": "Eerste versie: Lua-scripts met eigen CPU- en geheugenlimieten, triggervoorwaarden, enum-triggers, cron- en astro-schema's, timers, JSON, inloggegevens, antwoorden via send_to_wait, HTTP naar toegestane hosts (standaard uit) en een editortabblad in admin",
+                "fr": "Première version : scripts Lua avec leurs propres limites de CPU et de mémoire, conditions de déclenchement, déclencheurs par énumération, planifications cron et astro, minuteries, JSON, identifiants, réponses avec send_to_wait, HTTP vers les hôtes autorisés (désactivé par défaut) et un onglet d'éditeur dans admin",
+                "it": "Prima versione: script Lua con propri limiti di CPU e memoria, condizioni di attivazione, trigger per enumerazioni, pianificazioni cron e astro, timer, JSON, credenziali, risposte con send_to_wait, HTTP verso host consentiti (disattivato per impostazione predefinita) e una scheda editor in admin",
+                "es": "Primera versión: scripts de Lua con sus propios límites de CPU y memoria, condiciones de disparo, disparadores por enumeración, programaciones cron y astro, temporizadores, JSON, credenciales, respuestas con send_to_wait, HTTP a hosts permitidos (desactivado por defecto) y una pestaña de editor en admin",
+                "pl": "Pierwsze wydanie: skrypty Lua z własnymi limitami CPU i pamięci, warunkami wyzwalaczy, wyzwalaczami według enumeracji, harmonogramami cron i astro, timerami, JSON, danymi uwierzytelniającymi, odpowiedziami przez send_to_wait, HTTP do dozwolonych hostów (domyślnie wyłączone) i kartą edytora w adminie",
+                "uk": "Перший випуск: скрипти Lua з власними обмеженнями CPU та пам'яті, умовами тригерів, тригерами за переліками, розкладами cron і astro, таймерами, JSON, обліковими даними, відповідями через send_to_wait, HTTP до дозволених хостів (типово вимкнено) та вкладкою редактора в admin",
+                "zh-cn": "首次发布：Lua 脚本，每个脚本有自己的 CPU 和内存限制，支持触发条件、枚举触发、cron 和天文计划、定时器、JSON、凭据、send_to_wait 的回复、对允许主机的 HTTP 请求（默认关闭），以及 admin 中的编辑器标签页"
             }
         },
         "titleLang": {
@@ -108,7 +108,9 @@
     "native": {
         "cpuMs": 200,
         "memoryMB": 8,
-        "enableSecrets": false
+        "enableSecrets": false,
+        "enableHttp": false,
+        "httpAllow": ""
     },
     "objects": [],
     "instanceObjects": [

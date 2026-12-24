@@ -14,6 +14,7 @@ import { randomUUID } from 'node:crypto';
 import { LUA_REGISTRYINDEX, LuaEventMasks, LuaFactory, LuaReturn } from 'wasmoon';
 import type { LuaEngine, LuaThread as Thread } from 'wasmoon';
 import { ObjectInfo, type StateInfo } from './objectInfo';
+import type { HttpRequest, HttpResponse } from './http';
 
 /** Resource limits per script */
 export interface Limits {
@@ -26,6 +27,10 @@ export interface Limits {
 }
 
 const DEFAULTS: Limits = { cpuMs: 200, memoryBytes: 8 * 1024 * 1024, wallMs: 60_000 };
+/** How long send_to_wait waits for a reply by default, and at most */
+const SEND_WAIT_DEFAULT_MS = 10_000;
+const SEND_WAIT_MAX_MS = 30_000;
+const INSTANCE = /^[a-z0-9_-]+\.\d+$/i;
 /** Active timers per script, so a script cannot pile up host resources */
 const MAX_TIMERS = 1000;
 /** Most on() triggers, schedules and unanswered database reads a script may hold */
@@ -69,6 +74,10 @@ export interface HostApi {
     problem: (id: string, reason: string | null) => void;
     /** Send a message to another instance, without waiting for a reply */
     sendTo: (instance: string, command: string, message: unknown) => void;
+    /** Send a message to another instance and wait for its reply; rejects after timeoutMs */
+    sendToWait: (instance: string, command: string, message: unknown, timeoutMs: number) => Promise<unknown>;
+    /** Make an HTTP request (allow list, limits); undefined when HTTP is switched off for the instance */
+    http?: (req: HttpRequest) => Promise<HttpResponse>;
     /** Names, channels, devices and enums of states */
     info: ObjectInfo;
     /** System location for astro times */
@@ -358,6 +367,8 @@ const API = `
     local host_object, host_create, host_astro, host_secret = __host_object, __host_create, __host_astro, __host_secret
     local host_unschedule, host_json_decode, host_json_encode = __host_unschedule, __host_json_decode, __host_json_encode
     __host_unschedule, __host_json_decode, __host_json_encode = nil, nil, nil
+    local host_send_wait, host_http = __host_send_wait, __host_http
+    __host_send_wait, __host_http = nil, nil
     __host_on, __host_schedule, __host_on_stop, __host_get = nil, nil, nil, nil
     __host_timer, __host_clear = nil, nil
     __host_object, __host_create, __host_astro, __host_secret = nil, nil, nil, nil
@@ -371,8 +382,8 @@ const API = `
         local ok, v = yield(NONCE, token)
         if ok == true then return v end
         if ok == false then error(v, 3) end
-        error("get_state, get_object and create_state only work in the script body or a handler, "
-            .. "not inside a coroutine of the script", 3)
+        error("get_state, get_object, create_state, send_to_wait and http only work in the script body or a "
+            .. "handler, not inside a coroutine of the script", 3)
     end
 
     -- on("id.*", fn) fires on every write; on({ id = ..., change = "ne", val_gt = 5, ... }, fn) only when
@@ -442,6 +453,29 @@ const API = `
         return wait(host_create(tostring(id), initial, common))
     end
     function get_astro(name, shift, days) return host_astro(tostring(name), shift, days) end
+    -- send a message and wait for the reply (send_to does not wait)
+    function send_to_wait(instance, command, message, timeout)
+        return wait(host_send_wait(instance, command, message, timeout))
+    end
+
+    -- HTTP to the hosts on the instance's allow list; any status is an answer, a failed request an error
+    http = {}
+    function http.request(req)
+        if type(req) ~= "table" then error('http.request{ url = "...", method = "GET" }', 2) end
+        local r = {}
+        for k, v in pairs(req) do r[k] = v end
+        if type(r.body) == "table" then r.body = json.encode(r.body); r.json = true end
+        return wait(host_http(r))
+    end
+    local function with(opts, extra)
+        if opts ~= nil and type(opts) ~= "table" then error("options are a table, e.g. { timeout = 5000 }", 3) end
+        local r = {}
+        for k, v in pairs(opts or {}) do r[k] = v end
+        for k, v in pairs(extra) do r[k] = v end
+        return r
+    end
+    function http.get(url, opts) return http.request(with(opts, { method = "GET", url = url })) end
+    function http.post(url, body, opts) return http.request(with(opts, { method = "POST", url = url, body = body })) end
 
     -- the central credential store: SECRETS.Name.field. Read-only; a missing name or field is an error,
     -- not a nil that fails three lines later
@@ -749,10 +783,42 @@ class LuaScript {
             this.triggers.push(t);
         });
         g.set('send_to', (instance: unknown, command: unknown, msg: unknown) => {
-            if (!/^[a-z0-9_-]+\.\d+$/i.test(String(instance))) {
+            if (!INSTANCE.test(String(instance))) {
                 throw new Error(`send_to: "${String(instance)}" is not an instance like "telegram.0"`);
             }
             this.api.sendTo(String(instance), String(command), msg ?? null);
+        });
+        g.set('__host_send_wait', (instance: unknown, command: unknown, msg: unknown, timeout: unknown) => {
+            if (!INSTANCE.test(String(instance))) {
+                throw new Error(`send_to_wait: "${String(instance)}" is not an instance like "sql.0"`);
+            }
+            const ms = Math.min(SEND_WAIT_MAX_MS, Math.max(100, Number(timeout) || SEND_WAIT_DEFAULT_MS));
+            return this.waitFor(
+                this.api.sendToWait(String(instance), String(command), msg ?? null, ms).then(r => plain(r)),
+            );
+        });
+        g.set('__host_http', (req: Record<string, unknown>) => {
+            const http = this.api.http;
+            if (!http) {
+                throw new Error('http: HTTP is switched off in the instance settings');
+            }
+            if (!req || typeof req !== 'object' || typeof req.url !== 'string') {
+                throw new Error('http.request{ url = "...", method = "GET", headers = {...}, body = "..." }');
+            }
+            const body = req.body;
+            if (body !== undefined && typeof body !== 'string' && typeof body !== 'number') {
+                throw new Error('http: body is a string, or a table to send as JSON');
+            }
+            return this.waitFor(
+                http({
+                    method: typeof req.method === 'string' ? req.method : 'GET',
+                    url: req.url,
+                    headers: (req.headers as Record<string, string>) || undefined,
+                    body: body === undefined ? undefined : String(body),
+                    json: req.json === true,
+                    timeoutMs: Number(req.timeout) || undefined,
+                }).then(r => plain(r)),
+            );
         });
         g.set('__host_timer', (idx: number, ms: unknown, every: boolean) => {
             if (this.timers.size >= MAX_TIMERS) {
@@ -1093,6 +1159,7 @@ export class LuaHost {
             problem: () => {},
             getState: () => Promise.resolve(null),
             sendTo: () => {},
+            sendToWait: () => Promise.reject(new Error('send_to_wait: not available here')),
             info: new ObjectInfo({ getObject: () => Promise.resolve(null), getEnums: () => Promise.resolve({}) }),
             namespace: 'luascript.0',
             getObject: () => Promise.resolve(null),

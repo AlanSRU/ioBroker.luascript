@@ -1,8 +1,12 @@
 {
+    "Allow scripts to make HTTP requests": "允许脚本发出 HTTP 请求",
     "Allow scripts to read the credentials": "允许脚本读取凭据",
+    "Allowed hosts": "允许的主机",
     "CPU time per run (ms)": "每次运行的 CPU 时间（毫秒）",
     "Every script runs in its own Lua state. A script that exceeds either limit is stopped, and its scriptProblem state is set.": "每个脚本都在自己的 Lua 状态中运行。超过任一限制的脚本将停止，并设置其 scriptProblem 状态。",
     "How long a handler, schedule or script body may run before it is stopped. Waiting for get_state() is not counted.": "处理程序、计划或脚本主体在停止之前可以运行多长时间。等待 get_state() 不算在内。",
     "Memory per script (MB)": "每个脚本的内存 (MB)",
-    "Off by default: scripts then cannot read the central credential store. On: SECRETS.Name.field gives the decrypted value.": "默认关闭：脚本无法读取中央凭证存储。 On：SECRETS.Name.field 给出解密值。"
+    "Off by default. On: http.get, http.post and http.request reach the hosts on the allow list, and no others.": "默认关闭。开启后：http.get、http.post 和 http.request 只能访问允许列表中的主机。",
+    "Off by default: scripts then cannot read the central credential store. On: SECRETS.Name.field gives the decrypted value.": "默认关闭：脚本无法读取中央凭证存储。 On：SECRETS.Name.field 给出解密值。",
+    "One per line: a host name or IP address, optionally with :port. *.example.com allows every subdomain. Redirects are not followed.": "每行一个：主机名或 IP 地址，可带 :端口。*.example.com 允许所有子域名。不跟随重定向。"
 }

@@ -3,6 +3,7 @@
  * Limits come from the instance settings (clamped here, not only in the UI).
  */
 import * as utils from '@iobroker/adapter-core';
+import { httpRequest, parseAllowList } from './lib/http';
 import { LuaHost } from './lib/luaHost';
 import { ObjectInfo, type InfoObject } from './lib/objectInfo';
 
@@ -79,6 +80,14 @@ class Luascript extends utils.Adapter {
             await this.loadSecrets();
             await this.subscribeForeignObjectsAsync(`${CREDENTIALS}*`);
         }
+        const allowList = parseAllowList(this.config.httpAllow);
+        if (this.config.enableHttp === true) {
+            this.log.info(
+                allowList.length
+                    ? `scripts may make HTTP requests to: ${allowList.map(e => (e.subdomains ? '*.' : '') + e.host + (e.port ? `:${e.port}` : '')).join(', ')}`
+                    : 'HTTP is switched on, but the allow list is empty: scripts cannot reach any host',
+            );
+        }
         this.luaHost = new LuaHost(
             {
                 setState: (id, val, ack) => {
@@ -110,6 +119,24 @@ class Luascript extends utils.Adapter {
                 location: () => location,
                 log: (level, msg) => this.log[level](msg),
                 sendTo: (instance, command, msg) => this.sendTo(instance, command, msg as ioBroker.MessagePayload),
+                sendToWait: (instance, command, msg, timeoutMs) =>
+                    new Promise((resolve, reject) => {
+                        const timer = this.setTimeout(
+                            () => reject(new Error(`send_to_wait: no reply from ${instance} within ${timeoutMs} ms`)),
+                            timeoutMs,
+                        );
+                        this.sendTo(
+                            instance,
+                            command,
+                            msg as ioBroker.MessagePayload,
+                            reply => {
+                                this.clearTimeout(timer);
+                                resolve(reply);
+                            },
+                            { timeout: timeoutMs },
+                        );
+                    }),
+                http: this.config.enableHttp === true ? req => httpRequest(req, allowList) : undefined,
                 timers: {
                     setTimeout: (fn, ms) => this.setTimeout(fn, ms),
                     clearTimeout: h => this.clearTimeout(h as ioBroker.Timeout),
@@ -308,6 +335,14 @@ class Luascript extends utils.Adapter {
             switch (obj.command) {
                 case 'listScripts':
                     return reply(this.luaHost.running());
+                case 'getSecrets':
+                    // names and field names for the editor's completions, never a value
+                    return reply({
+                        enabled: this.secrets !== null,
+                        secrets: [...(this.secrets || new Map()).entries()]
+                            .map(([name, fields]) => ({ name, fields: Object.keys(fields) }))
+                            .sort((a, b) => a.name.localeCompare(b.name)),
+                    });
                 case 'reloadScript': {
                     const id = typeof msg.id === 'string' ? msg.id : '';
                     if (!id.startsWith(PREFIX)) {

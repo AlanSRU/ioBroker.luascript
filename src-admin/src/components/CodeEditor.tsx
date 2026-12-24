@@ -1,8 +1,8 @@
 import { useEffect, useImperativeHandle, useRef, type JSX, type Ref } from 'react';
 import { Box, useTheme } from '@mui/material';
 import * as monaco from '../monaco';
-import { registerLanguage, setProblems, type Problem } from '../lua-language';
-import { EXTENSION, LANGUAGE_ID, TAB_SIZE } from '../engine';
+import { ENGINE } from '../engine';
+import type { Problem } from '../types';
 import EditorWorker from 'monaco-editor/editor/editor.worker.js?worker';
 
 /**
@@ -24,7 +24,7 @@ self.MonacoEnvironment = { getWorker: () => new EditorWorker() };
 
 // Completions are a property of the language, not of any one editor, so they are registered as
 // soon as this module is loaded rather than per mounted editor.
-registerLanguage();
+ENGINE.registerLanguage();
 
 const MODELS = new Map<string, monaco.editor.ITextModel>();
 const VIEW_STATES = new Map<string, monaco.editor.ICodeEditorViewState | null>();
@@ -34,11 +34,34 @@ function modelFor(id: string, source: string): monaco.editor.ITextModel {
     if (existing && !existing.isDisposed()) {
         return existing;
     }
-    // The uri only has to be unique and carry the extension; nothing resolves it.
-    const model = monaco.editor.createModel(source, LANGUAGE_ID, monaco.Uri.parse(`inmemory://script/${id}.${EXTENSION}`));
+    // The uri only has to be unique and end in the engine's extension; nothing resolves it.
+    const model = monaco.editor.createModel(
+        source,
+        ENGINE.language,
+        monaco.Uri.parse(`inmemory://script/${id}.${ENGINE.extension}`),
+    );
 
     MODELS.set(id, model);
     return model;
+}
+
+/** Owner of the markers set here, so they never clear anyone else's. */
+const OWNER = `${ENGINE.adapter}-engine`;
+
+/** Underline what the engine found wrong with a script, or clear it when there is nothing. */
+function setProblems(model: monaco.editor.ITextModel, problems: Problem[]): void {
+    monaco.editor.setModelMarkers(
+        model,
+        OWNER,
+        problems.map(problem => ({
+            message: problem.code ? `${problem.message} (${problem.code})` : problem.message,
+            severity: problem.severity === 'error' ? monaco.MarkerSeverity.Error : monaco.MarkerSeverity.Warning,
+            startLineNumber: problem.line,
+            startColumn: problem.column,
+            endLineNumber: problem.endLine,
+            endColumn: problem.endColumn,
+        })),
+    );
 }
 
 /**
@@ -114,7 +137,7 @@ export function CodeEditor({ id, value, onChange, onSave, onFormat, onScroll, re
         // full re-render.
         const created = monaco.editor.create(host.current, {
             model: modelFor(id, value),
-            language: LANGUAGE_ID,
+            language: ENGINE.language,
             theme: dark ? 'vs-dark' : 'vs',
             automaticLayout: true,
             fontSize: 13,
@@ -124,7 +147,7 @@ export function CodeEditor({ id, value, onChange, onSave, onFormat, onScroll, re
             renderWhitespace: 'selection',
             // Python is indentation, so make it visible and make a stray tab obvious.
             insertSpaces: true,
-            tabSize: TAB_SIZE,
+            tabSize: ENGINE.tabSize,
             renderLineHighlight: 'line',
             fixedOverflowWidgets: true,
         });

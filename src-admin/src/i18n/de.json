@@ -1,4 +1,5 @@
 {
+    "\"%s\" is a script, not a folder.": "„%s“ ist ein Skript, kein Ordner.",
     "%s already exists there": "%s existiert dort bereits",
     "%s has changes that were never saved. Closing the tab throws them away.": "%s hat Änderungen, die nie gespeichert wurden. Beim Schließen des Tabs gehen sie verloren.",
     "%s instances": "%s Instanzen",
@@ -46,12 +47,10 @@
     "New folder": "Neuer Ordner",
     "New script": "Neues Skript",
     "New script in this folder": "Neues Skript in diesem Ordner",
-    "No Lua scripts yet. Use \"New\" to create one.": "Noch keine Lua-Skripte. Mit \"Neu\" eines anlegen.",
     "Only an empty folder can be deleted": "Nur ein leerer Ordner kann gelöscht werden",
     "Open script": "Geöffnetes Skript",
     "Pause script": "Skript anhalten",
     "Pick a state": "Datenpunkt auswählen",
-    "Lua scripts": "Lua-Skripte",
     "Redo": "Wiederholen",
     "Rename, or move to another instance": "Umbenennen oder einer anderen Instanz zuweisen",
     "Restart script": "Skript neu starten",
@@ -69,11 +68,8 @@
     "Show script list": "Skriptliste einblenden",
     "Stopped -- click to start": "Gestoppt — zum Starten klicken",
     "That name has no usable characters.": "Dieser Name enthält keine verwendbaren Zeichen.",
-    "There is no luascript instance to assign the script to.": "Es gibt keine luascript-Instanz, der das Skript zugeordnet werden kann.",
+    "There are scripts below that name.": "Unter diesem Namen gibt es bereits Skripte.",
     "Undo": "Rückgängig",
     "Which engine runs this script": "Welche Engine dieses Skript ausführt",
-    "no instance": "keine Instanz",
-    "no luascript instance": "keine luascript-Instanz",
-    "\"%s\" is a script, not a folder.": "„%s“ ist ein Skript, kein Ordner.",
-    "There are scripts below that name.": "Unter diesem Namen gibt es bereits Skripte."
+    "no instance": "keine Instanz"
 }

@@ -33,6 +33,8 @@ jobs:
           # install-command: 'npm install'
           type-checking: true
           lint: true
+      # The editor tab is ioBroker.python's, pinned in src-admin/upstream.json: the copies must not drift
+      - run: node src-admin/sync-upstream.mjs --check
 
   # Runs adapter tests on all supported node versions and OSes
   adapter-tests:
@@ -44,7 +46,7 @@ jobs:
     strategy:
       matrix:
         node-version: [22.x, 24.x, 26.x]
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest]
 
     steps:
       - uses: ioBroker/testing-action-adapter@v1

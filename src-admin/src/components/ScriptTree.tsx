@@ -11,7 +11,7 @@ import {
 } from '@mui/icons-material';
 import { I18n } from '@iobroker/gui-components';
 
-import { instanceOf, type TreeNode } from '../types';
+import { engineText, instanceOf, type TreeNode } from '../types';
 
 interface ScriptTreeProps {
     nodes: TreeNode[];
@@ -277,7 +277,7 @@ export function ScriptTree(props: ScriptTreeProps): JSX.Element {
                     variant="body2"
                     color="text.secondary"
                 >
-                    {I18n.t('No Lua scripts yet. Use "New" to create one.')}
+                    {engineText('noScripts')}
                 </Typography>
             </Box>
         );

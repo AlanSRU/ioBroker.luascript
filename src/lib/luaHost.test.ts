@@ -7,7 +7,7 @@ const sleep = (ms: number): Promise<void> => new Promise(r => setTimeout(r, ms))
 
 function makeHost(
     limits?: any,
-    { states = {}, getDelayMs = 0, objects = {}, location, timers, secrets = null }: any = {},
+    { states = {}, getDelayMs = 0, objects = {}, location, timers, secrets = null, sendToWait, http }: any = {},
 ): {
     host: LuaHost;
     writes: any[];
@@ -47,6 +47,8 @@ function makeHost(
                 return Promise.resolve(true);
             },
             secrets: () => secrets,
+            ...(sendToWait ? { sendToWait } : {}),
+            ...(http ? { http } : {}),
             getState: async id => {
                 await sleep(getDelayMs);
                 return states[id] ?? null;
@@ -883,4 +885,112 @@ describe('review round 1', () => {
         );
         await host.stopAll();
     });
+});
+
+it('send_to_wait returns the reply, and fails when none comes', async () => {
+    const asked: any[] = [];
+    const { host, writes, logs } = makeHost(undefined, {
+        sendToWait: (instance: string, command: string, message: any, ms: number) => {
+            asked.push({ instance, command, message, ms });
+            return instance === 'sql.0'
+                ? Promise.resolve({ result: [{ n: 3, gone: null }] })
+                : Promise.reject(new Error(`send_to_wait: no reply from ${instance} within ${ms} ms`));
+        },
+    });
+    await host.load(
+        's.ask',
+        `on("t.0.in", function()
+            local r = send_to_wait("sql.0", "query", "SELECT 3 AS n")
+            set_state("t.0.n", r.result[1].n, true)
+            local ok, err = pcall(send_to_wait, "mute.0", "ping", nil, 500)
+            set_state("t.0.err", tostring(err), true)
+        end)`,
+    );
+    await host.dispatch('t.0.in', { val: 1 }, null);
+    assert.deepEqual(asked[0], { instance: 'sql.0', command: 'query', message: 'SELECT 3 AS n', ms: 10_000 });
+    assert.equal(asked[1].ms, 500);
+    assert.deepEqual(writes[0], { id: 't.0.n', val: 3, ack: true });
+    assert.match(writes[1].val, /no reply from mute\.0 within 500 ms/);
+    assert.deepEqual(
+        logs.filter(l => l.startsWith('error')),
+        [],
+    );
+    await host.stopAll();
+});
+
+it('send_to_wait refuses a name that is not an instance', async () => {
+    const { host, writes } = makeHost(undefined, { sendToWait: () => Promise.resolve(1) });
+    await host.load('s.bad', `local ok, err = pcall(send_to_wait, "sql", "q") set_state("t.0.e", tostring(err), true)`);
+    assert.match(writes[0].val, /"sql" is not an instance/);
+    await host.stopAll();
+});
+
+it('http is an error while switched off', async () => {
+    const { host, writes } = makeHost();
+    await host.load('s.off', `local ok, err = pcall(http.get, "http://x/") set_state("t.0.e", tostring(err), true)`);
+    assert.match(writes[0].val, /HTTP is switched off in the instance settings/);
+    await host.stopAll();
+});
+
+it('http.get / http.post hand the request to the host and return the answer', async () => {
+    const asked: any[] = [];
+    const { host, writes } = makeHost(undefined, {
+        http: (req: any) => {
+            asked.push(req);
+            return Promise.resolve({
+                status: 200,
+                headers: { 'content-type': 'application/json' },
+                body: '{"t":21.5}',
+            });
+        },
+    });
+    await host.load(
+        's.web',
+        `local r = http.get("http://api.example/t", { timeout = 3000, headers = { Accept = "application/json" } })
+        set_state("t.0.temp", json.decode(r.body).t, true)
+        set_state("t.0.status", r.status, true)
+        http.post("http://api.example/log", { level = "info", n = 2 })
+        http.request{ method = "PUT", url = "http://api.example/x", body = "raw" }`,
+    );
+    assert.deepEqual(writes.slice(0, 2), [
+        { id: 't.0.temp', val: 21.5, ack: true },
+        { id: 't.0.status', val: 200, ack: true },
+    ]);
+    assert.equal(asked[0].method, 'GET');
+    assert.equal(asked[0].timeoutMs, 3000);
+    assert.deepEqual(asked[0].headers, { Accept: 'application/json' });
+    assert.equal(asked[1].method, 'POST');
+    assert.deepEqual(JSON.parse(asked[1].body), { level: 'info', n: 2 });
+    assert.equal(asked[1].json, true);
+    assert.deepEqual([asked[2].method, asked[2].body, asked[2].json], ['PUT', 'raw', false]);
+    await host.stopAll();
+});
+
+it('a failed request is a Lua error the script can catch', async () => {
+    const { host, writes } = makeHost(undefined, {
+        http: () => Promise.reject(new Error("http: evil.example is not on this instance's allow list")),
+    });
+    await host.load(
+        's.deny',
+        `local ok, err = pcall(http.get, "http://evil.example/") set_state("t.0.e", tostring(err), true)`,
+    );
+    assert.match(writes[0].val, /evil\.example is not on this instance's allow list/);
+    await host.stopAll();
+});
+
+it('time spent waiting for http does not count against the CPU budget', async () => {
+    const { host, writes, problems } = makeHost(
+        { cpuMs: 50 },
+        {
+            http: () => new Promise(r => setTimeout(() => r({ status: 204, headers: {}, body: '' }), 300)),
+        },
+    );
+    await host.load('s.slow', `on("t.0.in", function() set_state("t.0.s", http.get("http://a/").status, true) end)`);
+    await host.dispatch('t.0.in', { val: 1 }, null);
+    assert.deepEqual(writes, [{ id: 't.0.s', val: 204, ack: true }]);
+    assert.deepEqual(
+        problems.filter(p => p.reason),
+        [],
+    );
+    await host.stopAll();
 });
