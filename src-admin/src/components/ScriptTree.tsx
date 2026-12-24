@@ -60,8 +60,10 @@ export function ScriptTree(props: ScriptTreeProps): JSX.Element {
 
                 return [
                     <Box
-                        key={node.id}
-                        data-row-id={node.id}
+                        // a folder may have the id of a script, e.g. objects created before the name check;
+                        // the prefix keeps the two rows apart for React and for the scroll to the open script
+                        key={`folder:${node.id}`}
+                        data-row-id={`folder:${node.id}`}
                         sx={{
                             ...ROW,
                             pl: indent,
